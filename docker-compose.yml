@@ -22,9 +22,11 @@ services:
       NEXTAUTH_URL: "http://localhost:3001"
       DB_DUMPS_DIR: "/var/lib/debit-board/dumps"
       OLLAMA_BASE_URL: "http://debitboard-ollama:11434"
-      OLLAMA_CHAT_MODEL: "qwen2.5:3b"
+      OLLAMA_CHAT_MODEL: "qwen3.5:4b"
       OLLAMA_EMBED_MODEL: "nomic-embed-text"
-      OLLAMA_RERANK_MODEL: "qwen2.5:3b"
+      OLLAMA_RERANK_MODEL: "qwen3.5:4b"
+      ZAP_URL: "http://debitboard-zap:8090"
+      ZAP_API_KEY: "${ZAP_API_KEY:-debitboard-zap-secret-key}"
       # 🔥 Sidecar de export offline — o app NUNCA toca no docker.sock.
       EXPORTER_URL: "http://debitboard-realm-exporter:3099"
       EXPORTER_TOKEN: ${EXPORTER_TOKEN}
@@ -39,14 +41,16 @@ services:
         condition: service_healthy
       debitboard-realm-exporter:
         condition: service_started
+    mem_limit: 1536m
+    cpus: 2.0
     deploy:
       resources:
         limits:
           cpus: "2.0"
-          memory: 2G
+          memory: 1536M
         reservations:
-          cpus: "0.5"
-          memory: 512M
+          cpus: "0.25"
+          memory: 256M
     networks:
       - debitboard-network
 
@@ -62,9 +66,9 @@ services:
       - "rs0"
       - "--bind_ip_all"
       - "--quiet"
-      # WiredTiger cache limitado a ~1.5GB; evita o motor engolir toda a RAM.
+      # WiredTiger cache limitado a 0.5GB para caber com folga em host 6 GB / 4 vCPU.
       - "--wiredTigerCacheSizeGB"
-      - "1.5"
+      - "0.5"
     ports:
       - "27017:27017"
     environment:
@@ -78,14 +82,144 @@ services:
       timeout: 5s
       retries: 1
       start_period: 15s
+    mem_limit: 1024m
+    cpus: 1.0
     deploy:
       resources:
         limits:
-          cpus: "2.0"
-          memory: 3G
+          cpus: "1.0"
+          memory: 1G
         reservations:
-          cpus: "0.5"
+          cpus: "0.25"
+          memory: 256M
+    networks:
+      - debitboard-network
+
+    # ============================================================
+
+  # ============================================================
+  # OWASP ZAP — Chainguard (non-root, HOME definido, volume writable)
+  # ============================================================
+  debitboard-zap:
+    image: cgr.dev/6786c59fe10849755b4892db0f0a086f62d36ed9/zap:v2.17.1
+    container_name: debitboard-zap
+    restart: unless-stopped
+
+    # Garante explicitamente o UID non-root padrão da Chainguard (65532)
+    user: "65532:65532"
+
+    ports:
+      - "127.0.0.1:8090:8090"
+
+    # Define o HOME para um diretório gravável dentro do volume
+    environment:
+      - HOME=/home/zap
+      - JAVA_OPTS=-Djava.util.prefs.userRoot=/home/zap/.java/.userPrefs -Djava.awt.headless=true
+      - _JAVA_OPTIONS=-Djava.util.prefs.userRoot=/home/zap/.java/.userPrefs
+      - ZAP_PORT=8090
+      - ZAP_API_KEY=${ZAP_API_KEY:-debitboard-zap-secret-key}
+
+    command: >
+      zap.sh -daemon -host 0.0.0.0 -port 8090
+      -dir /home/zap/.ZAP
+      -config api.key=${ZAP_API_KEY:-debitboard-zap-secret-key}
+      -config api.addrs.addr.name=.*
+      -config api.addrs.addr.regex=true
+      -config update.autodownload=false
+      -config start.checkForUpdates=false
+      -config start.checkAddonUpdates=false
+      -config client.enabled=false
+      -config hud.enabledForDaemon=false
+      -Xmx1024m
+    mem_limit: 1792m
+    cpus: 1.5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1792M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+
+    # O volume é montado em /home/zap, que será o HOME do ZAP
+    volumes:
+      - zap_home:/home/zap
+
+    # Healthcheck em exec form (a imagem não tem shell)
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "curl",
+          "--silent",
+          "--fail",
+          "http://localhost:8090/JSON/core/view/version/?apikey=${ZAP_API_KEY:-debitboard-zap-secret-key}",
+        ]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
+
+    # Garante que o volume seja ajustado antes do ZAP iniciar
+    depends_on:
+      zap-volume-init:
+        condition: service_completed_successfully
+
+    networks:
+      - debitboard-network
+
+  # ============================================================
+  # Serviço de inicialização para corrigir a propriedade do volume
+  # (executado uma vez e termina)
+  # ============================================================
+  zap-volume-init:
+    image: alpine:3.20
+    container_name: zap-volume-init
+    # Ajusta o proprietário do volume para o UID não-root da imagem Chainguard
+    command: >
+      sh -c "
+      mkdir -p /home/zap/.ZAP /home/zap/.java/.userPrefs &&
+      chown -R 65532:65532 /home/zap &&
+      echo 'Volume ownership and Java prefs directory fixed.'
+      "
+    volumes:
+      - zap_home:/home/zap
+    restart: "no"
+    mem_limit: 128m
+    cpus: 0.25
+    networks:
+      - debitboard-network
+
+  # ============================================================
+  # Worker de DAST — Processa scans de forma assíncrona
+  # ============================================================
+  debitboard-dast-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: debitboard-dast-worker
+    restart: unless-stopped
+    environment:
+      MONGODB_URI: "mongodb://debitboard-mongo-db:27017/debit-board?replicaSet=rs0"
+      ZAP_URL: "http://debitboard-zap:8090"
+      ZAP_API_KEY: "${ZAP_API_KEY:-debitboard-zap-secret-key}"
+      RUNNING_IN_CONTAINER: true
+    depends_on:
+      debitboard-mongo-db:
+        condition: service_healthy
+      debitboard-zap:
+        condition: service_started
+    mem_limit: 512m
+    cpus: 0.75
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
           memory: 512M
+        reservations:
+          cpus: "0.1"
+          memory: 128M
     networks:
       - debitboard-network
 
@@ -111,14 +245,16 @@ services:
       interval: 60s
       timeout: 3s
       retries: 3
+    mem_limit: 256m
+    cpus: 0.5
     deploy:
       resources:
         limits:
-          cpus: "1.0"
-          memory: 512M
+          cpus: "0.5"
+          memory: 256M
         reservations:
-          cpus: "0.25"
-          memory: 128M
+          cpus: "0.1"
+          memory: 64M
     networks:
       - debitboard-network
 
@@ -152,6 +288,7 @@ services:
       KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN_USER:-debitboard}
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-admin}
       KC_HEALTH_ENABLED: "true"
+      JAVA_OPTS_APPEND: "-Xms256m -Xmx384m"
     volumes:
       # Correção: monta apenas o realm.json, não a pasta inteira.
       # (Antes o Keycloak tentava ler `themes/` e `providers/` como se
@@ -166,14 +303,16 @@ services:
     depends_on:
       debitboard-keycloak-db:
         condition: service_healthy
+    mem_limit: 512m
+    cpus: 0.75
     deploy:
       resources:
         limits:
-          cpus: "1.0"
-          memory: 1G
+          cpus: "0.75"
+          memory: 512M
         reservations:
-          cpus: "0.25"
-          memory: 256M
+          cpus: "0.1"
+          memory: 128M
     networks:
       - debitboard-network
 
@@ -184,6 +323,8 @@ services:
     image: ollama/ollama:latest
     container_name: debitboard-ollama
     restart: unless-stopped
+    mem_limit: 3072m
+    cpus: 3.0
     ports:
       - "11434:11434"
     volumes:
@@ -194,18 +335,17 @@ services:
       # Bom o suficiente porque chat e rerank usam o MESMO modelo.
       OLLAMA_NUM_PARALLEL: "1"
       OLLAMA_MAX_LOADED_MODELS: "1"
-      OLLAMA_KEEP_ALIVE: "2h" # ← aspas fechadas (bug crítico #1)
+      OLLAMA_KEEP_ALIVE: "15m" # ← libera RAM automaticamente após o scan
+      OLLAMA_FLASH_ATTENTION: 1
+      OLLAMA_KV_CACHE_TYPE: q8_0
     deploy:
       resources:
         limits:
-          # Sem limite de CPU o Ollama monopoliza o host sob carga.
-          # 4 vCPU é o sweet spot para qwen2.5:3b em 8-core.
-          cpus: "4.0"
-          # 3B Q4 (~2GB) + KV cache + overhead fica ~3GB; 6G dá folga.
-          memory: 6G
+          cpus: "3.0"
+          memory: 3072M
         reservations:
-          cpus: "1.0"
-          memory: 2G
+          cpus: "0.5"
+          memory: 1G
     healthcheck:
       test: ["CMD-SHELL", "ollama list || exit 1"]
       interval: 30s
@@ -229,13 +369,15 @@ services:
     command:
       - |
         set -e
-        echo "[init] baixando qwen2.5:3b…"
-        ollama pull qwen2.5:3b
+        echo "[init] baixando qwen3.5:4b . . . "
+        ollama pull qwen3.5:4b
         echo "[init] baixando nomic-embed-text…"
         ollama pull nomic-embed-text
         echo "[init] modelos prontos."
     environment:
       OLLAMA_HOST: "http://debitboard-ollama:11434"
+    mem_limit: 512m
+    cpus: 1.0
     deploy:
       resources:
         limits:
@@ -261,6 +403,8 @@ services:
         crond -f -l 2
     depends_on:
       - debitboard-app
+    mem_limit: 64m
+    cpus: 0.25
     deploy:
       resources:
         limits:
@@ -296,6 +440,8 @@ services:
       #    Em produção, mantenha comentada ou remova — o app fala com
       #    o sidecar pela rede interna (nome do serviço).
       - "3099:3099"
+    mem_limit: 256m
+    cpus: 0.5
     deploy:
       resources:
         limits:
@@ -313,6 +459,8 @@ volumes:
   postgres_data:
   dumps_data:
   ollama_models:
+  zap_home:
+    driver: local
 
 networks:
   debitboard-network:

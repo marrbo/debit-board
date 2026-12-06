@@ -1,10 +1,13 @@
 import { type NextRequest } from 'next/server';
+import { connectToDatabase } from '@/lib/mongodb';
 import { Repository } from '@/models/Repository';
+import { Project } from '@/models/Project';
 import { SavedQuery } from '@/models/SavedQuery';
 import { handleGenericGet } from '@/lib/api-handler';
 import type { PipelineStage } from 'mongoose';
 import { Team } from '@/models/Team';
 import mongoose from 'mongoose';
+import { requireSession, getAuthTenantObjectId } from '@/lib/api-auth';
 
 /**
  * Lista recursos do endpoint /api/repositories.
@@ -20,23 +23,38 @@ import mongoose from 'mongoose';
  * @returns {Promise<NextResponse>} Resposta JSON da operação executada.
  */
 export async function GET(req: NextRequest) {
+  const auth = await requireSession();
+  if (auth.ok === false) return auth.response;
+  const tenantId = getAuthTenantObjectId(auth, req.headers.get('x-tenant-id'));
+
+  await connectToDatabase();
   const { searchParams } = new URL(req.url);
 
   // 1. Identificação da Query (ID Salvo ou String na URL)
   const dbqlId = searchParams.get('q'); // ou 'dbqlId' dependendo da sua convenção
   const searchQueryRaw = searchParams.get('search') || '';
-  const isAll = searchParams.get('all') === 'true'; 
+  const isAll = searchParams.get('all') === 'true';
 
   const additionalMatch: Record<string, unknown> = {};
   const projectId = searchParams.get('projectId');
 
   const teamId = searchParams.get('teamId');
-  if (teamId && teamId !== 'all') {
-    const teamObjectId = mongoose.Types.ObjectId.isValid(teamId) ? new mongoose.Types.ObjectId(teamId) : null;
-    const team = await Team.findById(teamObjectId).lean();
-    if (team) {
-      const projectIds = (team.projectIds || []).map((id: any) => id.toString());
-      additionalMatch.projectId = { $in: projectIds };
+  if (teamId && teamId !== 'all' && mongoose.Types.ObjectId.isValid(teamId)) {
+    const teamObjectId = new mongoose.Types.ObjectId(teamId);
+    const team = await Team.findOne({ _id: teamObjectId, ...(tenantId ? { tenantId } : {}) }).lean();
+    if (team && !team.isGlobal) {
+      const teamProjects = await Project.find({
+        ...(tenantId ? { tenantId } : {}),
+        $or: [
+          { teamId: teamObjectId },
+          ...(team.projectIds?.length ? [{ _id: { $in: team.projectIds } }] : []),
+        ],
+      })
+        .select('_id')
+        .lean();
+      additionalMatch.projectId = {
+        $in: teamProjects.map((p) => p._id.toString()),
+      };
     }
   }
 
@@ -72,27 +90,44 @@ export async function GET(req: NextRequest) {
   const customPipeline: PipelineStage[] = [
     {
       $addFields: {
-        projectObjectId: { $toObjectId: "$projectId" }
-      }
+        projectObjectId: {
+          $convert: { input: '$projectId', to: 'objectId', onError: null, onNull: null },
+        },
+      },
     },
     {
       $lookup: {
         from: 'projects',
         localField: 'projectObjectId',
         foreignField: '_id',
-        as: 'projectInfo'
-      }
+        as: 'projectInfo',
+      },
     },
     { $unwind: { path: '$projectInfo', preserveNullAndEmptyArrays: true } },
+    {
+      $lookup: {
+        from: 'teams',
+        localField: 'projectInfo.teamId',
+        foreignField: '_id',
+        as: 'teamInfo',
+      },
+    },
+    { $unwind: { path: '$teamInfo', preserveNullAndEmptyArrays: true } },
     // 🔥 Cria o campo "project" para que o $sort consiga usar "project.name"
     {
       $addFields: {
+        scanTargetBaseUrl: { $ifNull: ['$scanTargetBaseUrl', '$dastUrl'] },
         project: {
           _id: '$projectInfo._id',
-          name: '$projectInfo.name'
-        }
-      }
-    }
+          name: '$projectInfo.name',
+          teamId: '$projectInfo.teamId',
+        },
+        team: {
+          _id: '$teamInfo._id',
+          name: '$teamInfo.name',
+        },
+      },
+    },
   ];
 
   // Se houver busca por nome de projeto, injetamos o match após o lookup
@@ -105,7 +140,7 @@ export async function GET(req: NextRequest) {
     customPipeline.push({
       $match: {
         'projectInfo.name': { $regex: regexPattern, $options: 'i' },
-        'project.name': { $regex: regexPattern, $options: 'i' }
+        'project.name': { $regex: regexPattern, $options: 'i' },
       },
     });
   }
@@ -121,12 +156,22 @@ export async function GET(req: NextRequest) {
     projection: {
       _id: 1,
       name: 1,
+      projectId: 1,
+      url: 1,
+      scanTargetBaseUrl: 1,
+      dastIgnoreSsl: 1,
+      isActive: 1,
       createdAt: 1,
       tenantId: 1,
       project: {
         _id: '$projectInfo._id',
-        name: '$projectInfo.name'
-      }
-    }
+        name: '$projectInfo.name',
+        teamId: '$projectInfo.teamId',
+      },
+      team: {
+        _id: '$teamInfo._id',
+        name: '$teamInfo.name',
+      },
+    },
   });
 }

@@ -1,7 +1,7 @@
 // components/dashboard/EvolutionWidget.tsx
 "use client";
 
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { Maximize2 } from "lucide-react";
 import Charts from "@/components/Charts";
@@ -42,7 +42,7 @@ interface NivoDataset {
  * custom acima do gráfico — evita colisão com o eixo quando a altura
  * é pequena.
  */
-export default function EvolutionWidget({
+function EvolutionWidget({
   chartData,
   height = 400,
   onExpand,
@@ -191,3 +191,5 @@ export default function EvolutionWidget({
     </div>
   );
 }
+
+export default memo(EvolutionWidget);

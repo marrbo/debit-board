@@ -1,29 +1,53 @@
 // app/api/sast/patterns/route.ts
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { VulnerabilityPattern } from "@/models/VulnerabilityPattern";
 import { connectToDatabase } from "@/lib/mongodb";
 import { requireSession } from "@/lib/api-auth";
 
 /**
  * Lista os patterns SAST ativos disponíveis para seleção no modal de perfil.
- *
- * @summary Lista patterns SAST ativos
- * @tags Sast, Patterns
- * @route GET /api/sast/patterns
- * @async
- * @function GET
- * @returns {Promise<NextResponse>} Lista de patterns ativos (id, nome, categoria, severidade).
+ * Aceita `?origin=debit-board|ai-sast|all` (default: `debit-board`).
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
 
   await connectToDatabase();
 
-  const patterns = await VulnerabilityPattern.find({
-    enabled: true,
-    deprecated: { $ne: true },
-  })
+  const originParam = req.nextUrl.searchParams.get("origin") || "debit-board";
+
+  let filter: Record<string, unknown>;
+  if (originParam === "ai-sast") {
+    filter = {
+      enabled: true,
+      deprecated: { $ne: true },
+      $or: [{ origin: "ai-sast" }, { engine: "ai_sast" }],
+    };
+  } else if (originParam === "all") {
+    filter = {
+      enabled: true,
+      deprecated: { $ne: true },
+      category: { $ne: "DAST" },
+      origin: { $ne: "zap" },
+      dbId: { $not: /^ZAP-/i },
+      $or: [
+        { origin: "debit-board", queryPattern: { $exists: true, $nin: ["", null] } },
+        { origin: "ai-sast" },
+        { engine: "ai_sast" },
+      ],
+    };
+  } else {
+    filter = {
+      enabled: true,
+      deprecated: { $ne: true },
+      origin: "debit-board",
+      category: { $ne: "DAST" },
+      dbId: { $not: /^ZAP-/i },
+      queryPattern: { $exists: true, $nin: ["", null] },
+    };
+  }
+
+  const patterns = await VulnerabilityPattern.find(filter)
     .select({
       _id: 1,
       dbId: 1,
@@ -31,6 +55,7 @@ export async function GET() {
       name: 1,
       category: 1,
       severity: 1,
+      origin: 1,
     })
     .sort({ category: 1, name: 1 })
     .lean();

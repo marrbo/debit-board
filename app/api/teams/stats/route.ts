@@ -34,15 +34,17 @@ export async function GET(req: NextRequest) {
 
   if (teamId && teamId !== 'all') {
     const teamObjectId = mongoose.Types.ObjectId.isValid(teamId) ? new mongoose.Types.ObjectId(teamId) : null;
-        const team = await Team.findById(teamObjectId).lean();
+    const team = teamObjectId
+      ? await Team.findOne({ _id: teamObjectId, tenantId }).lean()
+      : null;
     if (!team) return NextResponse.json({ message: 'Team não encontrado' }, { status: 404 });
 
     // Se for Global, pega tudo
     if (team.isGlobal) {
       projectNames = null; 
     } else {
-      // Busca os nomes dos projetos do time
-      const teamProjects = await Project.find({ _id: { $in: team.projectIds } })
+      // Busca os nomes dos projetos do time dentro do mesmo tenant
+      const teamProjects = await Project.find({ _id: { $in: team.projectIds }, tenantId })
         .select('name')
         .lean();
 

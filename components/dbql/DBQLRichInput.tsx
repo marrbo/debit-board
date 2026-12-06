@@ -32,17 +32,14 @@ export default function DBQLRichInput({
   const renderDBQLColoredQuery = (text: string) => {
     if (!text) return null;
 
-    // 🔥 Regex atualizada: permite ponto em campos (ex: pattern.name) e
-    // captura valores entre aspas mesmo contendo espaços e parênteses
     const regex =
-      /("[^"]*"|!?\b[a-zA-Z0-9_.]+(?:>=|<=|>|<|!=|:|=)"[^"]*"|!?\b[a-zA-Z0-9_.]+(?:>=|<=|>|<|!=|:|=)[^\s\(\)]+|\b(?:and|or|not)\b|[\(\)]|\s+|[^\s]+)/gi;
+      /("[^"]*"|!?\b[a-zA-Z0-9_.]+(?:>=|<=|>|<|!=|:|=)"[^"]*"|!?\b[a-zA-Z0-9_.]+(?:>=|<=|>|<|!=|:|=)[^\s\(\)]+|\b(?:and|or|not)\b|!|[\(\)]|\s+|[^\s]+)/gi;
     const parts = text.match(regex) || [text];
 
     return parts.map((part, i) => {
       const lower = part.toLowerCase();
 
-      // Operadores lógicos
-      if (["and", "or", "not"].includes(lower)) {
+      if (["and", "or", "not", "!"].includes(lower)) {
         return (
           <span
             key={i}
@@ -53,7 +50,6 @@ export default function DBQLRichInput({
         );
       }
 
-      // Parênteses
       if (part === "(" || part === ")") {
         return (
           <span key={i} className="text-pink-600 dark:text-pink-400 font-bold">
@@ -62,7 +58,6 @@ export default function DBQLRichInput({
         );
       }
 
-      // 🔥 Campo com operador (aceita ponto no nome)
       const matchField = part.match(
         /^(!?)([a-zA-Z0-9_.]+)(>=|<=|>|<|!=|:|=)(.*)$/,
       );
@@ -84,7 +79,6 @@ export default function DBQLRichInput({
         );
       }
 
-      // Strings entre aspas (valores)
       if (/^".*"$/.test(part)) {
         return (
           <span key={i} className="text-amber-600 dark:text-amber-400">
@@ -93,14 +87,12 @@ export default function DBQLRichInput({
         );
       }
 
-      // Espaços em branco
       if (/^\s+$/.test(part)) {
         return <span key={i}>{part}</span>;
       }
 
-      // Qualquer outra coisa (texto solto)
       return (
-        <span key={i} className="text-heading dark:text-heading">
+        <span key={i} className="text-heading">
           {part}
         </span>
       );
@@ -108,20 +100,37 @@ export default function DBQLRichInput({
   };
 
   return (
+    // ❌ removi overflow-hidden (não era necessário — o grid já limita
+    //    o textarea/overlay, e o popup de sugestões é irmão deste nó,
+    //    então esse overflow acabava cortando-o em alguns contextos).
     <div
-      className={`relative grid grid-cols-1 items-stretch w-full bg-elevated border dark:border-strong rounded-lg overflow-hidden ${className}`}
+      className={`relative grid grid-cols-1 items-stretch w-full bg-transparent rounded-lg ${className}`}
     >
-      <div className="col-start-1 row-start-1 text-[13px] font-mono pointer-events-none whitespace-pre-wrap break-words leading-relaxed p-3 select-none w-full h-full">
+      <div
+        aria-hidden="true"
+        className="col-start-1 row-start-1 text-[13px] font-mono pointer-events-none whitespace-pre-wrap wrap-break-words leading-relaxed p-3 select-none w-full h-full text-heading"
+      >
         {renderDBQLColoredQuery(value)}
       </div>
       <textarea
         ref={textareaRef}
         rows={rows}
+        name="dbql-query"
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={onKeyDown}
         placeholder={placeholder}
-        className="col-start-1 row-start-1 w-full h-full bg-transparent text-[13px] font-mono outline-none ring-0 border-none shadow-none p-3 text-transparent caret-brand resize-none overflow-hidden leading-relaxed whitespace-pre-wrap break-words"
+        spellCheck={false}
+        autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        // 🔥 SOLUÇÃO DO CARET:
+        //  - text-transparent esconde o texto digitado (o overlay é quem
+        //    pinta o texto colorido por baixo).
+        //  - caret-heading força caret-color = var(--color-heading), que
+        //    acompanha o tema (claro/escuro).
+        //  - break-words substitui o wrap-break-words inexistente.
+        className="col-start-1 row-start-1 w-full h-full bg-transparent text-[13px] font-mono outline-none! border-none! shadow-none! p-3 text-transparent caret-heading resize-none overflow-hidden leading-relaxed whitespace-pre-wrap wrap-break-words z-10"
       />
     </div>
   );

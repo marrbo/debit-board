@@ -10,6 +10,7 @@ import { VulnerabilityPattern } from "@/models/VulnerabilityPattern";
 import { buildObservationFilters } from "@/lib/observation-filters";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
+import { enrichObservationsMetadata } from "@/lib/observation-enrichment";
 import type { IObservation } from "@/types/IObservation";
 import type { IVulnerabilityPattern } from "@/types/IVulnerabilityPattern";
 
@@ -63,6 +64,7 @@ export async function GET(req: NextRequest) {
       skipDbqlParsing: true,
       projection: {
         _id: 1,
+        scanId: 1,
         fileName: 1,
         filePath: 1,
         category: 1,
@@ -75,6 +77,7 @@ export async function GET(req: NextRequest) {
         hitCount: 1,
         project: 1,
         repository: 1,
+        snippet: 1,
         firstSeen: 1,
         lastSeen: 1,
       },
@@ -96,7 +99,7 @@ export async function GET(req: NextRequest) {
           _id: { $in: patternIds },
         })
           .select(
-            "_id name description recommendation score severity category externalId externalLink",
+            "_id name description recommendation score severity category origin externalId externalLink externalIdCWE externalLinkCWE",
           )
           .lean();
 
@@ -125,6 +128,11 @@ export async function GET(req: NextRequest) {
           obs.recommendation = "";
         });
       }
+
+      await enrichObservationsMetadata({
+        tenantId,
+        observations: observations as unknown as Array<Record<string, any>>,
+      });
     }
 
     if (Array.isArray(responseData)) {

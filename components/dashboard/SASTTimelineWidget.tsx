@@ -15,6 +15,7 @@ import ScoreGauge from "@/components/ScoreGauge";
 import ScanRiskTimeline from "@/components/ScanRiskTimeline";
 import { useSASTTimeline } from "@/hooks/useSASTTimeline";
 import { BAND_META, bandOf } from "@/lib/risk";
+import { memo } from "react";
 
 interface SASTTimelineWidgetProps {
   limit?: number;
@@ -29,7 +30,7 @@ interface SASTTimelineWidgetProps {
  * Estrutura espelha os demais widgets do dashboard (`h-full flex flex-col`).
  * O gráfico preenche a altura disponível via `fillContainer`, sem esticar.
  */
-export default function SASTTimelineWidget({
+function SASTTimelineWidget({
   limit = 15,
   teamId,
   dbqlId,
@@ -98,15 +99,15 @@ export default function SASTTimelineWidget({
 
       {/* Corpo */}
       {loading && points.length === 0 ? (
-        <div className="flex-1 min-h-[180px] flex items-center justify-center">
+        <div className="flex-1 min-h-45 flex items-center justify-center">
           <Loader2 className="w-6 h-6 animate-spin text-muted" />
         </div>
       ) : error ? (
-        <div className="flex-1 min-h-[180px] flex items-center justify-center text-sm text-error text-center px-4">
+        <div className="flex-1 min-h-45 flex items-center justify-center text-sm text-error text-center px-4">
           {error}
         </div>
       ) : !latest ? (
-        <div className="flex-1 min-h-[180px] flex items-center justify-center text-muted text-sm text-center px-4">
+        <div className="flex-1 min-h-45 flex items-center justify-center text-muted text-sm text-center px-4">
           Nenhum scan concluído ainda.
         </div>
       ) : (
@@ -145,7 +146,7 @@ export default function SASTTimelineWidget({
           </div>
 
           {/* Mini timeline — ocupa a altura restante */}
-          <div className="flex-1 min-h-[110px] relative">
+          <div className="flex-1 min-h-27.5 relative">
             <ScanRiskTimeline
               points={points}
               height={110}
@@ -172,3 +173,5 @@ export default function SASTTimelineWidget({
     </div>
   );
 }
+
+export default memo(SASTTimelineWidget);

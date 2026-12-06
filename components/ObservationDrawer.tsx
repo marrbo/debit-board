@@ -4,10 +4,13 @@ import { useState } from "react";
 import {
   ExternalLink,
   Database,
+  Globe,
   Shield,
   LinkIcon,
   Activity,
 } from "lucide-react";
+import { ORIGIN_LABEL, type ScanOrigin } from "@/lib/sast";
+import { buildAzureRepoWebUrl } from "@/lib/azure-url";
 import Drawer from "./Drawer";
 import AssigneeSelect from "./AssigneeSelect";
 import MarkdownRenderer from "./MarkdownRenderer";
@@ -50,7 +53,25 @@ export default function ObservationDrawer({
     assignedTo,
     _id,
     pattern,
+    snippet,
+    scanOrigin,
+    scanType,
+    targetUrl,
+    repositoryUrl,
   } = observation ?? {};
+
+  const isDast = Boolean(
+    scanOrigin === "zap" ||
+      scanType === "dast" ||
+      category === "DAST" ||
+      branch === "live" ||
+      (pattern as { origin?: string } | null | undefined)?.origin === "zap",
+  );
+
+  const originLabel = isDast
+    ? "OWASP ZAP (DAST)"
+    : (scanOrigin && ORIGIN_LABEL[scanOrigin as ScanOrigin]) ||
+      "Azure DevOps Search Code";
 
   const affectedBy = pattern?.name || "—";
 
@@ -67,13 +88,19 @@ export default function ObservationDrawer({
 
   const buildAzureLink = () => {
     if (!azureSettings || !project || !repository) return null;
-    const { instanceUrl, azureCollection = "DefaultCollection" } =
-      azureSettings;
-    return `${instanceUrl}/tfs/${azureCollection}/${project}/_git/${repository}?path=${encodeURIComponent(
+    const base = buildAzureRepoWebUrl(azureSettings, project, repository);
+    if (!base) return null;
+    return `${base}?path=${encodeURIComponent(
       filePath ?? "",
     )}&version=GB${branch}&_a=contents`;
   };
+  const buildRepoRootLink = () => {
+    if (repositoryUrl) return repositoryUrl;
+    if (!azureSettings || !project || !repository) return null;
+    return buildAzureRepoWebUrl(azureSettings, project, repository) || null;
+  };
   const externalLink = buildAzureLink();
+  const repoRootLink = buildRepoRootLink();
 
   return (
     <Drawer isOpen={isOpen} onClose={onClose} maxWidth="2xl" header>
@@ -109,9 +136,13 @@ export default function ObservationDrawer({
                   </div>
                   <div className="grid grid-cols-4 gap-2 items-center">
                     <span className="text-gray-500">Origem:</span>
-                    <span className="text-gray-200 col-span-3 flex items-center gap-1">
-                      <Database className="w-3.5 h-3.5" /> Azure DevOps Search
-                      Code
+                    <span className="text-gray-200 col-span-3 flex items-center gap-1.5">
+                      {isDast ? (
+                        <Globe className="w-3.5 h-3.5 text-purple-400" />
+                      ) : (
+                        <Database className="w-3.5 h-3.5" />
+                      )}
+                      {originLabel}
                     </span>
                   </div>
                   <div className="grid grid-cols-4 gap-2 items-center">
@@ -240,18 +271,57 @@ export default function ObservationDrawer({
                   </div>
                 </div>
 
+                {isDast && snippet && (
+                  <div className="border-t border-gray-800 pt-4">
+                    <h4 className="text-xs font-semibold uppercase text-gray-500 mb-3">
+                      Evidência OWASP ZAP
+                    </h4>
+                    <div className="bg-sunken/60 border border-gray-800 rounded-lg p-3 text-xs">
+                      <MarkdownRenderer content={snippet} />
+                    </div>
+                  </div>
+                )}
+
                 <div className="border-t border-gray-800 pt-4">
                   <h4 className="text-xs font-semibold uppercase text-gray-500 mb-3">
                     Origem
                   </h4>
-                  <a
-                    href={externalLink ?? "#"}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"
-                  >
-                    <ExternalLink className="w-3 h-3" /> Ver no Azure DevOps
-                  </a>
+                  <div className="flex flex-wrap items-center gap-4">
+                    {isDast ? (
+                      <>
+                        {repoRootLink && (
+                          <a
+                            href={repoRootLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"
+                          >
+                            <ExternalLink className="w-3 h-3" /> Acessar
+                            repositório
+                          </a>
+                        )}
+                        {targetUrl && (
+                          <a
+                            href={targetUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-xs text-purple-400 hover:underline"
+                          >
+                            <Globe className="w-3 h-3" /> Abrir URL Alvo
+                          </a>
+                        )}
+                      </>
+                    ) : (
+                      <a
+                        href={externalLink ?? "#"}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-xs text-blue-400 hover:underline"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Ver no Azure DevOps
+                      </a>
+                    )}
+                  </div>
                 </div>
 
                 <div className="border-t pt-4">
@@ -269,7 +339,7 @@ export default function ObservationDrawer({
               </>
             ) : (
               <>
-                <div className="bg-sunken p-4 rounded-lg borde">
+                <div className="bg-sunken p-4 rounded-lg border">
                   <h4 className="text-xs font-semibold uppercase text-gray-500 mb-3">
                     Referência:
                   </h4>

@@ -11,14 +11,20 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import RepoScopeSelector, {
+  type RepoScopeSelection,
+} from "@/components/scans/RepoScopeSelector";
 
 type Severity = "low" | "medium" | "high" | "critical";
+
+export type SastScanMode = "debit-board" | "ai-sast";
 
 interface PatternOption {
   _id: string;
   name: string;
   category: string;
   severity: Severity;
+  origin?: string;
 }
 
 interface ScanProfile {
@@ -30,8 +36,15 @@ interface ScanProfile {
 
 interface ScanProfileModalProps {
   isOpen: boolean;
+  initialScope?: RepoScopeSelection | null;
+  initialMode?: SastScanMode;
   onClose: () => void;
-  onRun: (profileId: string | null) => Promise<void>;
+  onRun: (
+    profileId: string | null,
+    scope?: RepoScopeSelection | null,
+    mode?: SastScanMode,
+    patternIds?: string[],
+  ) => Promise<void>;
   running: boolean;
 }
 
@@ -47,36 +60,39 @@ const NEW_OPTION_VALUE = "__new__";
 
 export default function ScanProfileModal({
   isOpen,
+  initialScope = null,
+  initialMode = "debit-board",
   onClose,
   onRun,
   running,
 }: ScanProfileModalProps) {
+  const [mode, setMode] = useState<SastScanMode>(initialMode);
   const [patterns, setPatterns] = useState<PatternOption[]>([]);
   const [profiles, setProfiles] = useState<ScanProfile[]>([]);
   const [selection, setSelection] = useState<string>(DEFAULT_OPTION_VALUE);
+  const [scope, setScope] = useState<RepoScopeSelection | null>(initialScope);
   const [selectedPatterns, setSelectedPatterns] = useState<Set<string>>(
     new Set(),
   );
   const [newProfileName, setNewProfileName] = useState("");
   const [newProfileDescription, setNewProfileDescription] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const loading = isOpen && !loaded;
   const isDefault = selection === DEFAULT_OPTION_VALUE;
   const isCreating = selection === NEW_OPTION_VALUE;
   const isEditable = isCreating;
 
-  // Carrega patterns + profiles ao abrir
+  // Carrega patterns + profiles ao abrir ou trocar modo (debit-board vs ai-sast)
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
 
     Promise.all([
-      fetch("/api/sast/patterns").then((r) => r.json()),
+      fetch(`/api/sast/patterns?origin=${mode}`).then((r) => r.json()),
       fetch("/api/sast/profiles").then((r) => r.json()),
     ])
       .then(([patternsData, profilesData]) => {
@@ -98,28 +114,30 @@ export default function ScanProfileModal({
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setLoaded(true);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen]);
+  }, [isOpen, mode]);
 
-  // Aplica seleção do dropdown ao estado de checkboxes
-  useEffect(() => {
-    if (!isOpen) return;
-    if (selection === DEFAULT_OPTION_VALUE) {
-      setSelectedPatterns(new Set(patterns.map((p) => p._id)));
-      return;
-    }
-    if (selection === NEW_OPTION_VALUE) {
-      setSelectedPatterns(new Set());
-      return;
-    }
-    const profile = profiles.find((p) => p._id === selection);
-    if (profile) setSelectedPatterns(new Set(profile.patternIds));
-  }, [selection, profiles, patterns, isOpen]);
+  const handleSelectionChange = useCallback(
+    (nextSelection: string) => {
+      setSelection(nextSelection);
+      if (nextSelection === DEFAULT_OPTION_VALUE) {
+        setSelectedPatterns(new Set(patterns.map((p) => p._id)));
+        return;
+      }
+      if (nextSelection === NEW_OPTION_VALUE) {
+        setSelectedPatterns(new Set());
+        return;
+      }
+      const profile = profiles.find((p) => p._id === nextSelection);
+      if (profile) setSelectedPatterns(new Set(profile.patternIds));
+    },
+    [patterns, profiles],
+  );
 
   const filteredPatterns = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -216,7 +234,7 @@ export default function ScanProfileModal({
       ) {
         return;
       }
-      setLoading(true);
+      setLoaded(false);
       setError(null);
       try {
         const res = await fetch(`/api/sast/profiles/${id}`, {
@@ -227,16 +245,16 @@ export default function ScanProfileModal({
           throw new Error(data.error || "Erro ao excluir perfil.");
         }
         setProfiles((prev) => prev.filter((p) => p._id !== id));
-        if (selection === id) setSelection(DEFAULT_OPTION_VALUE);
+        if (selection === id) handleSelectionChange(DEFAULT_OPTION_VALUE);
       } catch (err: unknown) {
         setError(
           err instanceof Error ? err.message : "Erro ao excluir perfil.",
         );
       } finally {
-        setLoading(false);
+        setLoaded(true);
       }
     },
-    [selection],
+    [selection, handleSelectionChange],
   );
 
   const handleRun = useCallback(async () => {
@@ -244,8 +262,12 @@ export default function ScanProfileModal({
       selection === DEFAULT_OPTION_VALUE || selection === NEW_OPTION_VALUE
         ? null
         : selection;
-    await onRun(profileId);
-  }, [onRun, selection]);
+    const customPatternIds =
+      selection === NEW_OPTION_VALUE
+        ? Array.from(selectedPatterns)
+        : undefined;
+    await onRun(profileId, scope, mode, customPatternIds);
+  }, [onRun, selection, scope, mode, selectedPatterns]);
 
   if (!isOpen) return null;
 
@@ -290,6 +312,62 @@ export default function ScanProfileModal({
             </div>
           )}
 
+          {/* Seletor de motor SAST (Azure Code Search vs SAST IA) */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => {
+                setLoaded(false);
+                setMode("debit-board");
+              }}
+              className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                mode === "debit-board"
+                  ? "border-brand bg-brand/10 text-gray-900 dark:text-white font-semibold"
+                  : "border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/40 text-gray-500 dark:text-slate-400"
+              }`}
+            >
+              SAST (Azure Code Search)
+              <span className="block text-[10px] font-normal opacity-80">
+                Patterns origin: debit-board
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => {
+                setLoaded(false);
+                setMode("ai-sast");
+              }}
+              className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                mode === "ai-sast"
+                  ? "border-brand bg-brand/10 text-gray-900 dark:text-white font-semibold"
+                  : "border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/40 text-gray-500 dark:text-slate-400"
+              }`}
+            >
+              SAST IA
+              <span className="block text-[10px] font-normal opacity-80">
+                Patterns origin: ai-sast (/api/sast/ai-scan)
+              </span>
+            </button>
+          </div>
+
+          {/* Escopo Time > Projeto > Repositório (opcional) */}
+          <div className="rounded-lg border border-gray-200 dark:border-slate-700 bg-gray-50 dark:bg-slate-800/40 p-3 space-y-2">
+            <span className="block text-xs font-medium text-gray-900 dark:text-white">
+              Escopo organizacional (opcional — vazio executa em todo o tenant)
+            </span>
+            <RepoScopeSelector
+              value={{
+                teamId: scope?.teamId,
+                projectId: scope?.projectId,
+                repositoryId: scope?.repositoryId,
+              }}
+              onChange={setScope}
+              disabled={running}
+            />
+          </div>
+
           {/* Seletor de perfil */}
           <div className="flex flex-col gap-2">
             <label className="text-sm font-medium text-gray-900 dark:text-white">
@@ -299,7 +377,7 @@ export default function ScanProfileModal({
               <div className="relative flex-1">
                 <select
                   value={selection}
-                  onChange={(e) => setSelection(e.target.value)}
+                  onChange={(e) => handleSelectionChange(e.target.value)}
                   disabled={loading || running}
                   className="w-full appearance-none rounded-lg border border-gray-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-gray-900 dark:text-white px-3 py-2 pr-9 text-sm focus:outline-none focus:ring-2 focus:ring-brand/50 disabled:opacity-50"
                 >

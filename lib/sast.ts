@@ -52,7 +52,8 @@ export type ScanOrigin =
   | "sonarqube"
   | "trivy"
   | "dependency-track"
-  | "snyk";
+  | "snyk"
+  | "zap";
 
 export const ORIGIN_LABEL: Record<ScanOrigin, string> = {
   "azure-search-code": "Azure Search",
@@ -60,6 +61,7 @@ export const ORIGIN_LABEL: Record<ScanOrigin, string> = {
   trivy: "Trivy",
   "dependency-track": "DependencyTrack",
   snyk: "Snyk",
+  zap: "OWASP ZAP",
 };
 
 export const ORIGIN_STYLE: Record<ScanOrigin, string> = {
@@ -68,6 +70,7 @@ export const ORIGIN_STYLE: Record<ScanOrigin, string> = {
   trivy: "border-emerald-500/40 text-emerald-400 bg-emerald-500/10",
   "dependency-track": "border-amber-500/40 text-amber-400 bg-amber-500/10",
   snyk: "border-pink-500/40 text-pink-400 bg-pink-500/10",
+  zap: "border-violet-500/40 text-violet-400 bg-violet-500/10",
 };
 
 // ============================================================

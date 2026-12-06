@@ -1,7 +1,24 @@
 import type { MongoFilter, DBQLTerm } from '@/types/dbql';
 
+const DBQL_FIELD_ALIASES: Record<string, string> = {
+  repo: "repository",
+  proj: "project",
+  sev: "severity",
+  scan: "scanId",
+};
+
+function normalizeDbqlField(key: string): string {
+  const mapped = DBQL_FIELD_ALIASES[key] ?? key;
+  // Bloqueia chaves com prefixo `$` para prevenir operator injection
+  if (mapped.startsWith("$") || mapped.includes(".$")) {
+    return "_blockedField";
+  }
+  return mapped;
+}
+
 export function buildMongoCondition(term: DBQLTerm): MongoFilter {
-  const { key, value, isNot } = term;
+  const { value, isNot } = term;
+  const key = normalizeDbqlField(term.key);
   const condition: MongoFilter = {};
 
   // Converte valores para tipos adequados
@@ -136,7 +153,7 @@ export function parseDBQL(queryString: string): MongoFilter | null {
       /^(!?)([a-zA-Z0-9_.]+)(>=|<=|>|<|!=|:|=)(?:"([^"]*)"|(\S+))$/
     );
     if (m) {
-      const key = m[2];
+      const key = normalizeDbqlField(m[2]);
       const op = m[3];
       const rawValue = m[4] ?? m[5] ?? '';
       let value: any = rawValue;

@@ -25,7 +25,7 @@ const ObservationEventSchema = new Schema<IObservationEvent>(
         enum: ["scan", "user", "system"],
         required: true,
       },
-      scanId: { type: Schema.Types.ObjectId, ref: "SASTScan" },
+      scanId: { type: Schema.Types.ObjectId, ref: "Scan" },
       userId: { type: Schema.Types.ObjectId, ref: "User" },
       displayName: String,
     },

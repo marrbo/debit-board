@@ -41,6 +41,10 @@ export type IObservation = Document & {
   patternName?: string;
   description?: string;
   recommendation?: string;
+  scanOrigin?: string | null;
+  scanType?: string | null;
+  targetUrl?: string | null;
+  repositoryUrl?: string | null;
 
   query: string;
   category: string;

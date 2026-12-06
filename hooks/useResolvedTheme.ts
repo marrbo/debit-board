@@ -8,14 +8,18 @@ import { writeThemeCookie } from "@/lib/theme-cookie";
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 const subscribeMedia = (cb: () => void) => {
-  if (typeof window === "undefined") return () => {};
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+    return () => {};
+  }
   const mq = window.matchMedia(MEDIA_QUERY);
   mq.addEventListener("change", cb);
   return () => mq.removeEventListener("change", cb);
 };
 
 const getMediaSnapshot = (): boolean =>
-  typeof window !== "undefined" && window.matchMedia(MEDIA_QUERY).matches;
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia(MEDIA_QUERY).matches;
 
 const getMediaServerSnapshot = (): boolean => false;
 

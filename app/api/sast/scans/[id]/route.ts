@@ -1,7 +1,7 @@
 // app/api/sast/scans/[id]/route.ts
 import { type NextRequest, NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { SASTScan } from "@/models/SASTScan";
+import { Scan } from "@/models/Scan";
 import { SASTScanResult } from "@/models/SASTScanResult";
 import { VulnerabilityPattern } from "@/models/VulnerabilityPattern";
 import { requireSession } from "@/lib/api-auth";
@@ -66,7 +66,11 @@ export async function GET(_req: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: "Tenant inválido." }, { status: 400 });
   }
 
-  const scan = await SASTScan.findOne({ _id: scanId, tenantId }).lean();
+  const scan = await Scan.findOne({
+    _id: scanId,
+    tenantId,
+    type: "sast",
+  }).lean();
   if (!scan) {
     return NextResponse.json(
       { error: "Scan não encontrado." },

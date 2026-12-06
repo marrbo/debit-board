@@ -1,7 +1,7 @@
 // app/api/sast/scans/timeline/route.ts
 import { type NextRequest, NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { SASTScan } from "@/models/SASTScan";
+import { Scan } from "@/models/Scan";
 import { Observation } from "@/models/Observation";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
@@ -62,6 +62,7 @@ export async function GET(req: NextRequest) {
 
   const filter: Record<string, unknown> = {
     tenantId,
+    type: "sast",
     status: "completed",
   };
   if (from || to) {
@@ -71,7 +72,7 @@ export async function GET(req: NextRequest) {
     filter.scanDate = range;
   }
 
-  const scans = await SASTScan.find(filter)
+  const scans = await Scan.find(filter)
     .sort({ scanDate: -1 })
     .limit(limit)
     .select({

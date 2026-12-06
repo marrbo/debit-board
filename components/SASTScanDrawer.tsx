@@ -46,7 +46,14 @@ interface SASTScanDetail {
   riskBand?: RiskBand;
   profileName?: string | null;
   rerunOfScanId?: string | null;
+  teamId?: string | null;
+  teamName?: string | null;
+  projectId?: string | null;
+  projectName?: string | null;
+  repositoryId?: string | null;
+  repositoryName?: string | null;
   durationMs?: number | null;
+  errorMessage?: string | null;
 }
 
 interface SASTPatternResult {
@@ -90,7 +97,12 @@ interface ConsolidatedRow {
 
 export type SASTRerunPayload =
   | { rerunOfScanId: string; mode: "full" | "failed" }
-  | { patternIds: string[] };
+  | {
+      patternIds: string[];
+      teamId?: string | null;
+      projectId?: string | null;
+      repositoryId?: string | null;
+    };
 
 export interface SASTScanDrawerProps {
   scanId: string | null;
@@ -125,37 +137,71 @@ export default function SASTScanDrawer({
   useEffect(() => {
     if (!scanId) return;
     let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setSelectedIds(new Set());
-    setExpandedCategories(new Set());
-    setActiveTab("overview");
 
-    fetch(`/api/sast/scans/${scanId}`)
-      .then(async (res) => {
+    const load = async () => {
+      setLoading(true);
+      setError(null);
+      setSelectedIds(new Set());
+      setExpandedCategories(new Set());
+      setActiveTab("overview");
+      try {
+        const res = await fetch(`/api/sast/scans/${scanId}`);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Erro ao carregar scan.");
-        return data as ApiResponse;
-      })
-      .then((data) => {
-        if (cancelled) return;
-        setScan(data.scan);
-        setResult(data.result);
-        setIsAdmin(data.isAdmin);
-        setRisk(data.risk ?? null);
-      })
-      .catch((err: unknown) => {
+        const typed = data as ApiResponse;
+        if (!cancelled) {
+          setScan(typed.scan);
+          setResult(typed.result);
+          setIsAdmin(typed.isAdmin);
+          setRisk(typed.risk ?? null);
+        }
+      } catch (err: unknown) {
         if (!cancelled)
           setError(err instanceof Error ? err.message : "Erro ao carregar.");
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false);
-      });
+      }
+    };
+
+    const timer = setTimeout(() => {
+      void load();
+    }, 0);
 
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [scanId]);
+
+  // Auto-refresh enquanto o scan aberto estiver em andamento
+  useEffect(() => {
+    if (!scanId || !scan) return;
+    if (scan.status !== "pending" && scan.status !== "running") return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`/api/sast/scans/${scanId}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as ApiResponse;
+        if (!cancelled) {
+          setScan(data.scan);
+          setResult(data.result);
+          setIsAdmin(data.isAdmin);
+          setRisk(data.risk ?? null);
+        }
+      } catch {
+        // ignora erro transitório
+      }
+    }, 2500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [scanId, scan]);
 
   const groupedPatterns = useMemo(() => {
     if (!result) return [] as Array<[string, SASTPatternResult[]]>;
@@ -242,7 +288,12 @@ export default function SASTScanDrawer({
 
   const handleRunSelected = () => {
     if (selectedIds.size === 0) return;
-    onRerun({ patternIds: Array.from(selectedIds) });
+    onRerun({
+      patternIds: Array.from(selectedIds),
+      teamId: scan?.teamId ?? null,
+      projectId: scan?.projectId ?? null,
+      repositoryId: scan?.repositoryId ?? null,
+    });
   };
 
   const isOpen = Boolean(scanId);
@@ -290,8 +341,8 @@ export default function SASTScanDrawer({
       ) : scan ? (
         <>
           {/* KPIs */}
-          {/* Linha de identificação: origem + perfil */}
-          <div className="flex items-center gap-3 px-6 pt-4 text-xs">
+          {/* Linha de identificação: origem + perfil + escopo */}
+          <div className="flex flex-wrap items-center gap-3 px-6 pt-4 text-xs">
             <span className="text-muted">Origem:</span>
             <span className="text-heading font-medium">
               {ORIGIN_LABEL[scan.origin] ?? scan.origin}
@@ -305,6 +356,17 @@ export default function SASTScanDrawer({
                 (scan.profileName ?? <span className="italic">Default</span>)
               )}
             </span>
+            {(scan.repositoryName || scan.projectName || scan.teamName) && (
+              <>
+                <span className="text-muted">·</span>
+                <span className="text-muted">Escopo:</span>
+                <span className="font-mono text-heading font-medium">
+                  {[scan.teamName, scan.projectName, scan.repositoryName]
+                    .filter(Boolean)
+                    .join(" / ")}
+                </span>
+              </>
+            )}
           </div>
 
           {/* KPIs */}
@@ -333,6 +395,18 @@ export default function SASTScanDrawer({
               }
             />
           </div>
+
+          {scan.status === "failed" && scan.errorMessage && (
+            <div className="mx-6 mb-4 flex items-start gap-2 bg-red-900/20 border border-red-700/30 rounded-lg p-3 text-red-300 text-xs">
+              <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="font-semibold">Erro na execução</p>
+                <p className="mt-0.5 break-words opacity-90">
+                  {scan.errorMessage}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Tabs */}
           <div className="flex border-b border-gray-800 px-6">

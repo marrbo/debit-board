@@ -6,6 +6,7 @@ import { Tenant } from "@/models/Tenant";
 import mongoose from "mongoose";
 import { cookies } from "next/headers";
 import { User } from "@/models/User";
+import { ensureGlobalTeam, resolveTenantFallback } from "./tenant";
 
 const KEYCLOAK_LOCAL_URL = "http://localhost:8080";
 const REALM = "debit-board";
@@ -32,6 +33,73 @@ function detectSecureCookies(): boolean {
   if (url) return url.startsWith("https://");
 
   return process.env.NODE_ENV === "production";
+}
+
+function decodeJwtPayloadUnsafe(jwt?: string): Record<string, unknown> | null {
+  if (!jwt) return null;
+  const parts = jwt.split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const json = Buffer.from(parts[1], "base64url").toString("utf8");
+    const parsed = JSON.parse(json);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractKeycloakOrgCandidates(
+  kcProfile: Record<string, unknown>,
+  account?: { id_token?: string; access_token?: string } | null,
+): { primaryOrg: string | null; candidates: string[] } {
+  const rawSources: unknown[] = [
+    kcProfile.organization,
+    kcProfile.organizations,
+  ];
+
+  const idClaims = decodeJwtPayloadUnsafe(account?.id_token);
+  const accessClaims = decodeJwtPayloadUnsafe(account?.access_token);
+  if (idClaims) {
+    rawSources.push(idClaims.organization, idClaims.organizations);
+  }
+  if (accessClaims) {
+    rawSources.push(accessClaims.organization, accessClaims.organizations);
+  }
+
+  const candidates: string[] = [];
+  for (const src of rawSources) {
+    if (!src) continue;
+    if (typeof src === "string") {
+      candidates.push(src);
+    } else if (Array.isArray(src)) {
+      for (const item of src) {
+        if (typeof item === "string") {
+          candidates.push(item);
+        } else if (item && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          for (const key of ["id", "name", "alias", "slug"]) {
+            if (typeof rec[key] === "string") candidates.push(rec[key] as string);
+          }
+        }
+      }
+    } else if (typeof src === "object") {
+      for (const [k, val] of Object.entries(src as Record<string, unknown>)) {
+        if (k) candidates.push(k);
+        if (val && typeof val === "object") {
+          const rec = val as Record<string, unknown>;
+          for (const key of ["id", "name", "alias", "slug"]) {
+            if (typeof rec[key] === "string") candidates.push(rec[key] as string);
+          }
+        }
+      }
+    }
+  }
+
+  const unique = Array.from(new Set(candidates.map((c) => c.trim()).filter(Boolean)));
+  return {
+    primaryOrg: unique[0] ?? null,
+    candidates: unique,
+  };
 }
 
 const useSecureCookies = detectSecureCookies();
@@ -74,19 +142,18 @@ export const authOptions: NextAuthOptions = {
         const groups = Array.isArray(kcProfile.groups) ? kcProfile.groups : [];
         token.groups = groups;
 
-        const orgClaim = kcProfile.organization;
-        if (orgClaim && typeof orgClaim === "object") {
-          const orgName = orgClaim[0];
-          if (orgName) {
-            token.organization = orgName;
-
-            if (mongoose.Types.ObjectId.isValid(orgName)) {
-              // Armazenado como string — o cookie JWT serializa assim
-              // de qualquer forma, e o Next 16 não aceita BSON em
-              // componentes client.
-              token.organizationData = { tenantId: orgName };
-              token.tenantId = orgName;
-            }
+        let orgCandidates: string[] = [];
+        const extracted = extractKeycloakOrgCandidates(kcProfile, account);
+        orgCandidates = extracted.candidates;
+        if (extracted.primaryOrg) {
+          token.organization = extracted.primaryOrg;
+          if (mongoose.Types.ObjectId.isValid(extracted.primaryOrg)) {
+            token.organizationData = { tenantId: extracted.primaryOrg };
+            token.tenantId = extracted.primaryOrg;
+          } else {
+            // Limpa tenantId anterior quando a org vem por slug/nome
+            // para evitar reutilizar tenant antigo antes do resolveTenantFallback.
+            delete token.tenantId;
           }
         }
 
@@ -103,12 +170,19 @@ export const authOptions: NextAuthOptions = {
 
         // Propaga o JWT ID (jti) do Keycloak — disponível no profile
         token.jti = kcProfile.jti ?? token.jti;
-      }
 
-      if (user && token.tenantId && !token.azureSettings) {
         await connectToDatabase();
-        const tenant = await Tenant.findById(token.tenantId).lean();
+        const tenant = await resolveTenantFallback({
+          tenantId: token.tenantId ? String(token.tenantId) : null,
+          organization:
+            typeof token.organization === "string" ? token.organization : null,
+          organizationCandidates: orgCandidates,
+          sub: typeof token.sub === "string" ? token.sub : null,
+          email: typeof token.email === "string" ? token.email : null,
+        });
         if (tenant) {
+          token.tenantId = String(tenant._id);
+          token.organization = tenant.name || token.organization;
           token.azureSettings = tenant.azureSettings;
           token.organizationData = {
             tenantId: String(tenant._id),
@@ -118,6 +192,38 @@ export const authOptions: NextAuthOptions = {
           };
           token.isActive = tenant.isActive;
           token.onboardingCompleted = tenant.onboardingCompleted;
+
+          if (token.sub) {
+            await User.updateOne(
+              { sub: String(token.sub) },
+              { $set: { tenantId: tenant._id } },
+            ).catch(() => {});
+          }
+          await ensureGlobalTeam(tenant._id).catch(() => {});
+        }
+      }
+
+      if ((user || account?.provider === "keycloak") && (!token.tenantId || !token.azureSettings)) {
+        await connectToDatabase();
+        const tenant = await resolveTenantFallback({
+          tenantId: token.tenantId ? String(token.tenantId) : null,
+          organization:
+            typeof token.organization === "string" ? token.organization : null,
+          sub: typeof token.sub === "string" ? token.sub : null,
+          email: typeof token.email === "string" ? token.email : null,
+        });
+        if (tenant) {
+          token.tenantId = String(tenant._id);
+          token.azureSettings = tenant.azureSettings;
+          token.organizationData = {
+            tenantId: String(tenant._id),
+            domain: tenant.dominio,
+            id: tenant.uuid,
+            isActive: tenant.isActive,
+          };
+          token.isActive = tenant.isActive;
+          token.onboardingCompleted = tenant.onboardingCompleted;
+          await ensureGlobalTeam(tenant._id).catch(() => {});
         }
       }
 
@@ -139,6 +245,9 @@ export const authOptions: NextAuthOptions = {
           const tenant = target.tenantId
             ? await Tenant.findById(target.tenantId).lean()
             : null;
+          if (tenant?._id) {
+            await ensureGlobalTeam(tenant._id).catch(() => {});
+          }
 
           session.user = {
             ...session.user,

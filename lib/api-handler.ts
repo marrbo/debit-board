@@ -3,8 +3,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { parseDBQL } from "@/lib/parseDBQL";
 import type { Model, PipelineStage } from "mongoose";
-import { requireSession } from "./api-auth";
-import { toObjectId } from "./mongo-id";
+import { requireSession, getAuthTenantObjectId } from "./api-auth";
 import { resolveDbqlString } from "./dbql";
 
 interface ProjectionObject {
@@ -54,7 +53,7 @@ export async function handleGenericGet<T>(
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
 
-  const tenantId = toObjectId(auth.user.tenantId);
+  const tenantId = getAuthTenantObjectId(auth, req.headers.get("x-tenant-id"));
 
   await connectToDatabase();
 

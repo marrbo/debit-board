@@ -1,9 +1,12 @@
 // app/api/projects/route.ts
 import { type NextRequest } from 'next/server';
+import mongoose, { type PipelineStage } from 'mongoose';
+import { connectToDatabase } from '@/lib/mongodb';
 import { Project } from '@/models/Project';
+import { Team } from '@/models/Team';
 import { SavedQuery } from '@/models/SavedQuery';
 import { handleGenericGet } from '@/lib/api-handler';
-import type { PipelineStage } from 'mongoose';
+import { requireSession, getAuthTenantObjectId } from '@/lib/api-auth';
 
 /**
  * Lista recursos do endpoint /api/projects.
@@ -19,11 +22,17 @@ import type { PipelineStage } from 'mongoose';
  * @returns {Promise<NextResponse>} Resposta JSON da operação executada.
  */
 export async function GET(req: NextRequest) {
+  const auth = await requireSession();
+  if (auth.ok === false) return auth.response;
+  const tenantId = getAuthTenantObjectId(auth, req.headers.get('x-tenant-id'));
+
+  await connectToDatabase();
   const { searchParams } = new URL(req.url);
   const dbqlId = searchParams.get('q');
   const searchQueryRaw = searchParams.get('search') || '';
   const isAll = searchParams.get('all') === 'true'; // 🔹 Retorna todos, sem paginação
   const available = searchParams.get('available') === 'true'; // 🔹 Somente disponíveis (sem time)
+  const teamId = searchParams.get('teamId');
 
   let finalSearchQuery = searchQueryRaw;
   if (dbqlId) {
@@ -35,10 +44,21 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 🔹 Filtro adicional: apenas projetos disponíveis (sem time)
+  // 🔹 Filtro adicional: apenas projetos disponíveis (sem time) ou por time específico
   const additionalMatch: Record<string, unknown> = {};
   if (available) {
     additionalMatch.teamId = { $in: [null, undefined] };
+  } else if (teamId && teamId !== 'all' && mongoose.Types.ObjectId.isValid(teamId)) {
+    const teamObjId = new mongoose.Types.ObjectId(teamId);
+    const team = await Team.findOne({ _id: teamObjId, ...(tenantId ? { tenantId } : {}) })
+      .select('isGlobal projectIds')
+      .lean();
+    if (team && !team.isGlobal) {
+      additionalMatch.$or = [
+        { teamId: teamObjId },
+        ...(team.projectIds?.length ? [{ _id: { $in: team.projectIds } }] : []),
+      ];
+    }
   }
 
   const projectCustomPipeline: PipelineStage[] = [

@@ -1,12 +1,9 @@
 // lib/observation-filters.ts
 import type mongoose from "mongoose";
 import { VulnerabilityPattern } from "@/models/VulnerabilityPattern";
-import { Project } from "@/models/Project";
-import { Team } from "@/models/Team";
 import { parseDBQL } from "./parseDBQL";
 import { resolveDbqlString } from "./dbql";
-import { normalizeProjectIds } from "./serverUtils";
-import { toObjectId } from "./mongo-id";
+import { resolveHierarchyScope } from "./tenant";
 import { sanitizePreset, sanitizeIso, presetToMillis } from "./range-options";
 
 // Reexport para os componentes que importavam daqui antes.
@@ -20,6 +17,8 @@ export interface ObservationFiltersInput {
   tenantId: mongoose.Types.ObjectId;
   dbqlId?: string | null;
   teamId?: string | null;
+  projectId?: string | null;
+  repositoryId?: string | null;
   /** Preset (`7d`, `30d`, `all`, …). Ignorado quando `rangeFrom` + `rangeTo` válidos. */
   range?: string | null;
   /** ISO. Deve vir acompanhado de `rangeTo`. */
@@ -59,11 +58,25 @@ function buildRangeClause(
 export async function buildObservationFilters(
   input: ObservationFiltersInput,
 ): Promise<ObservationFiltersResult> {
-  const { tenantId, dbqlId, teamId, range, rangeFrom, rangeTo } = input;
+  const {
+    tenantId,
+    dbqlId,
+    teamId,
+    projectId,
+    repositoryId,
+    range,
+    rangeFrom,
+    rangeTo,
+  } = input;
 
   const rawDbql = (await resolveDbqlString(dbqlId ?? null)) ?? "";
   const patternRes = await resolvePatternNameQuery(rawDbql);
-  const allowedProjectNames = await resolveTeamProjectNames(teamId);
+  const scope = await resolveHierarchyScope({
+    tenantId,
+    teamId,
+    projectId,
+    repositoryId,
+  });
 
   const clauses: Record<string, unknown>[] = [{ tenantId }];
 
@@ -76,8 +89,12 @@ export async function buildObservationFilters(
     if (parsed && Object.keys(parsed).length > 0) clauses.push(parsed);
   }
 
-  if (allowedProjectNames !== null) {
-    clauses.push({ project: { $in: allowedProjectNames } });
+  if (scope.projectNames !== null) {
+    clauses.push({ project: { $in: scope.projectNames } });
+  }
+
+  if (scope.repositoryNames !== null) {
+    clauses.push({ repository: { $in: scope.repositoryNames } });
   }
 
   const rangeClause = buildRangeClause(range, rangeFrom, rangeTo);
@@ -88,7 +105,8 @@ export async function buildObservationFilters(
 
   return {
     match,
-    allowedProjectNames,
+    allowedProjectNames: scope.projectNames,
+    allowedRepositoryNames: scope.repositoryNames,
     cleanedDbql: patternRes.cleanedQuery,
     patternIdsFilter: patternRes.patternIdsFilter,
   };
@@ -153,50 +171,20 @@ async function resolvePatternNameQuery(
 }
 
 // ============================================================
-// Resolução de time → nomes de projeto
-// ============================================================
-
-/**
- * Retorna os nomes de projeto permitidos por um `teamId`.
- *
- * - `teamId` nulo ou `"all"` → `null` (sem restrição).
- * - Time válido → lista de nomes (pode ser vazia).
- * - Time inexistente / id inválido → `[]` (nega tudo).
- */
-async function resolveTeamProjectNames(
-  teamId: string | null | undefined,
-): Promise<string[] | null> {
-  if (!teamId || teamId === "all") return null;
-
-  const teamObjectId = toObjectId(teamId);
-  if (!teamObjectId) return [];
-
-  const team = await Team.findById(teamObjectId).select("projectIds").lean();
-  if (!team) return [];
-
-  const projectIds = normalizeProjectIds(team.projectIds);
-  if (projectIds.length === 0) return [];
-
-  const projects = await Project.find({ _id: { $in: projectIds } })
-    .select("name")
-    .lean();
-  return projects.map((p) => p.name);
-}
-
-// ============================================================
 // API pública
 // ============================================================
 
 export interface ObservationFiltersResult {
   /**
    * Match Mongo pronto para `Observation`. Já combina tenant + DBQL +
-   * pattern.name + time + range via `$and`, preservando cada filtro
-   * mesmo se houver colisão de chaves (ex.: `project` do time + `project`
-   * da DBQL).
+   * pattern.name + time + projeto + repositório + range via `$and`,
+   * preservando cada filtro mesmo se houver colisão de chaves.
    */
   match: Record<string, unknown>;
-  /** Nomes de projetos permitidos pelo time (`null` = sem restrição). */
+  /** Nomes de projetos permitidos pelo escopo (`null` = sem restrição). */
   allowedProjectNames: string[] | null;
+  /** Nomes de repositórios permitidos pelo escopo (`null` = sem restrição). */
+  allowedRepositoryNames: string[] | null;
   /** DBQL original resolvido (sem cláusulas `pattern.name`). */
   cleanedDbql: string;
   /** Resultado da tradução de `pattern.name` (`null` = não havia). */

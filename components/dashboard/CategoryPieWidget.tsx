@@ -4,6 +4,7 @@
 import { Maximize2 } from "lucide-react";
 import Charts from "@/components/Charts";
 import type { StatsCategory } from "@/types/IStats";
+import { memo } from "react";
 
 interface CategoryPieWidgetProps {
   categories: StatsCategory[];
@@ -26,7 +27,7 @@ interface CategoryPieWidgetProps {
  * `stats.categoryTotals`, então qualquer mudança nos dados
  * aparece nos dois lugares simultaneamente.
  */
-export default function CategoryPieWidget({
+function CategoryPieWidget({
   categories,
   height = 300,
   onExpand,
@@ -66,3 +67,5 @@ export default function CategoryPieWidget({
     </div>
   );
 }
+
+export default memo(CategoryPieWidget);

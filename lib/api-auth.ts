@@ -4,6 +4,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth-options";
 import type { Session } from "next-auth";
 import { rolesFromSession, hasAnyRole, type Role } from "@/lib/permissions";
+import { resolveEffectiveTenantId } from "./tenant";
 
 type SessionUser = Session["user"];
 
@@ -43,6 +44,20 @@ export async function requireSession(): Promise<AuthResult> {
     user: session.user,
     roles: rolesFromSession(session),
   };
+}
+
+/**
+ * Resolve o tenantId efetivo da sessão, permitindo troca de tenant
+ * via header `x-tenant-id` apenas para administradores ativos.
+ */
+export function getAuthTenantObjectId(
+  auth: Extract<AuthResult, { ok: true }>,
+  requestedTenantId?: string | null,
+) {
+  return resolveEffectiveTenantId(auth.user.tenantId, {
+    requestedTenantId,
+    isAdmin: auth.roles.includes("admin") && Boolean(auth.user.isActive),
+  });
 }
 
 /**

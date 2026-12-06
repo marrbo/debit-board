@@ -124,19 +124,20 @@ export function useDashboardLayout(
   const { settings, update } = useLocalSettings();
   const { overrideLayout, overrideKey } = options;
 
-  // Draft = edições feitas enquanto um override está ativo
   const [draftList, setDraftList] = useState<DashboardWidgetRef[] | null>(null);
 
-  // Reset do draft quando a fonte muda (troca de perfil, sai do perfil, etc.)
   useEffect(() => {
     setDraftList(null);
   }, [overrideKey]);
 
-  // Fonte efetiva: draft > override > localStorage
-  const stored = draftList ?? overrideLayout ?? settings.dashboardLayout;
+  // 🔥 FIX: Garantir que stored nunca seja undefined
+  const stored = useMemo(() => {
+    return draftList ?? overrideLayout ?? settings?.dashboardLayout ?? [];
+  }, [draftList, overrideLayout, settings?.dashboardLayout]);
 
   const ordered = useMemo<OrderedWidget[]>(() => {
     const withOverrides = DASHBOARD_WIDGETS.map((meta) => {
+      // Agora é seguro usar .find() porque stored é sempre um array
       const entry = stored.find((e) => e.widgetId === meta.id);
       const span: WidgetSpan = entry?.span ?? meta.defaultSpan;
       return {
@@ -144,7 +145,6 @@ export function useDashboardLayout(
         visible: entry?.visible ?? meta.defaultVisible ?? true,
         order: entry?.order ?? meta.defaultOrder,
         span,
-        effectiveSpan: span,
       };
     });
     return withOverrides.sort((a, b) => a.order - b.order);

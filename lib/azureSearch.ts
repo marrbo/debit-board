@@ -7,6 +7,10 @@ import { Team } from '@/models/Team';
 import { Project } from '@/models/Project';
 import { Repository } from '@/models/Repository';
 import type mongoose from 'mongoose';
+import {
+  buildAzureSearchBaseUrl,
+  resolveAzureDeploymentType,
+} from './azure-url';
 
 export async function azureFetch(urlString: string, options: any, ignoreTls: boolean): Promise<any> {
   return new Promise((resolve, reject) => {
@@ -98,46 +102,86 @@ async function syncProjectsFromAzureResults(tenantId: mongoose.Types.ObjectId, r
   // }
 }
 
+export interface ExecuteSearchFilters {
+  projects?: string[];
+  repository?: string;
+}
+
 export async function executeSearch(
   query: string,
   settings: Settings,
   ignoreTls: boolean,
-  tenantId?: mongoose.Types.ObjectId
+  tenantId?: mongoose.Types.ObjectId,
+  scopeFilters?: ExecuteSearchFilters,
 ): Promise<{ results: SearchItem[]; hitCount: number; error?: string }> {
   
   // 🔥 VALIDAÇÃO EXPLÍCITA PARA EVITAR ZEROS SILENCIOSOS
   const { instanceUrl, azureCollection, pat, username } = settings;
-  
+  const deploymentType = resolveAzureDeploymentType(settings as any);
+  const isCloud = deploymentType === 'cloud';
+  const cleanQuery = typeof query === 'string' ? query.trim() : '';
+
+  if (!cleanQuery) return { results: [], hitCount: 0, error: 'Termo de busca (searchText) vazio ou ausente.' };
   if (!instanceUrl) return { results: [], hitCount: 0, error: 'URL da instância não configurada.' };
-  if (!azureCollection) return { results: [], hitCount: 0, error: 'Coleção (azureCollection) não configurada.' };
+  if (!azureCollection && !isCloud) {
+    return { results: [], hitCount: 0, error: 'Coleção (azureCollection) não configurada.' };
+  }
   if (!pat) return { results: [], hitCount: 0, error: 'Token (PAT) não configurado.' };
 
-  const baseUrl = instanceUrl.replace(/\/+$/, '');
-  const cleanCollection = azureCollection.replace(/^\/+|\/+$/g, '');
+  const searchBaseUrl = buildAzureSearchBaseUrl(settings as any);
   const authUser = username || '';
   const authString = Buffer.from(`${authUser}:${pat}`).toString('base64');
 
-  const advancedUrl = `${baseUrl}/tfs/${cleanCollection}/_apis/search/codeAdvancedQueryResults?api-version=7.1-preview`;
-  const basicUrl = `${baseUrl}/tfs/${cleanCollection}/_apis/search/codeQueryResults?api-version=7.1-preview`;
+  const advancedUrl = `${searchBaseUrl}/_apis/search/codeAdvancedQueryResults?api-version=7.1-preview`;
+  const basicUrl = `${searchBaseUrl}/_apis/search/codeQueryResults?api-version=7.1-preview`;
+  const cloudSearchUrl = `${searchBaseUrl}/_apis/search/codesearchresults?api-version=7.1`;
   const headers = { Authorization: `Basic ${authString}`, 'Content-Type': 'application/json' };
 
   async function fetchAzure(url: string, payload: any): Promise<any> {
     return azureFetch(url, { method: 'POST', headers, body: JSON.stringify(payload) }, ignoreTls);
   }
 
+  const searchFilters: Record<string, string[]> = {};
+  if (scopeFilters?.projects && scopeFilters.projects.length > 0) {
+    searchFilters.Project = scopeFilters.projects;
+  }
+  if (scopeFilters?.repository) {
+    searchFilters.Repository = [scopeFilters.repository];
+  }
+
   const basePayload = {
-    searchText: query, skipResults: 0, takeResults: 1,
-    filters: [], searchFilters: {}, sortOptions: [],
+    searchText: cleanQuery, skipResults: 0, takeResults: 1,
+    filters: [], searchFilters, sortOptions: [],
     summarizedHitCountsNeeded: true,
     includeSuggestions: false, isInstantSearch: false,
   };
 
-  let finalUrl = advancedUrl; let initialData;
+  const buildCloudPayload = (skip: number, top: number) => ({
+    searchText: cleanQuery,
+    $skip: skip,
+    $top: top,
+    filters: Object.keys(searchFilters).length > 0 ? searchFilters : undefined,
+    $orderBy: [],
+    includeFacets: false,
+  });
+
+  let finalUrl = advancedUrl;
+  let useCloudPayload = false;
+  let initialData: any;
   try {
     initialData = await fetchAzure(advancedUrl, basePayload);
   } catch (error: any) {
-    // Tenta fallback para a API básica se a avançada falhar
-    if (error.message.includes('400') && error.message.includes('InvalidQueryException')) {
+    const msg = String(error?.message || '');
+    // Fallback para codesearchresults (Cloud) ou codeQueryResults (Server)
+    if (isCloud && (msg.includes('404') || msg.includes('400'))) {
+      finalUrl = cloudSearchUrl;
+      useCloudPayload = true;
+      try {
+        initialData = await fetchAzure(cloudSearchUrl, buildCloudPayload(0, 1));
+      } catch (cloudErr: any) {
+        return { results: [], hitCount: 0, error: `Erro na API de Busca (Cloud): ${cloudErr.message}` };
+      }
+    } else if (msg.includes('400') && msg.includes('InvalidQueryException')) {
       finalUrl = basicUrl;
       try {
         initialData = await fetchAzure(basicUrl, basePayload);
@@ -145,11 +189,16 @@ export async function executeSearch(
         return { results: [], hitCount: 0, error: `Erro na API Básica: ${fallbackError.message}` };
       }
     } else {
-      return { results: [], hitCount: 0, error: `Erro na API Avançada: ${error.message}` };
+      return { results: [], hitCount: 0, error: `Erro na API Avançada: ${msg}` };
     }
   }
 
-  const totalCount = initialData.results?.count || 0;
+  const totalCount =
+    (typeof initialData?.results?.count === 'number'
+      ? initialData.results.count
+      : typeof initialData?.count === 'number'
+        ? initialData.count
+        : 0);
   if (totalCount === 0) return { results: [], hitCount: 0  };
 
   const MAX_ALLOWED = 1000; const maxToFetch = Math.min(totalCount, MAX_ALLOWED); const BATCH_SIZE = 100;
@@ -157,10 +206,17 @@ export async function executeSearch(
 
   while (currentSkip < maxToFetch) {
     const remaining = maxToFetch - currentSkip; const currentTop = Math.min(remaining, BATCH_SIZE);
-    const batchPayload = { ...basePayload, skipResults: currentSkip, takeResults: currentTop, summarizedHitCountsNeeded: false };
+    const batchPayload = useCloudPayload
+      ? buildCloudPayload(currentSkip, currentTop)
+      : { ...basePayload, skipResults: currentSkip, takeResults: currentTop, summarizedHitCountsNeeded: false };
     const batchData = await fetchAzure(finalUrl, batchPayload);
-    if (batchData.results?.values) {
-      allValues = allValues.concat(batchData.results.values);
+    const values = Array.isArray(batchData?.results?.values)
+      ? batchData.results.values
+      : Array.isArray(batchData?.results)
+        ? batchData.results
+        : [];
+    if (values.length > 0) {
+      allValues = allValues.concat(values);
     }
     currentSkip += currentTop;
   }

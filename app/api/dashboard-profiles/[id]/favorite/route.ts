@@ -1,5 +1,6 @@
 // app/api/dashboard-profiles/[id]/favorite/route.ts
 import { type NextRequest, NextResponse } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
 import { DashboardProfile } from "@/models/DashboardProfile";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
@@ -51,6 +52,8 @@ type RouteContext = { params: Promise<{ id: string }> };
 export async function PUT(_req: NextRequest, context: RouteContext) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
+
+  await connectToDatabase();
 
   const { id } = await context.params;
   const profileId = toObjectId(id);

@@ -2,12 +2,21 @@
   "version": "0.2.0",
   "configurations": [
     {
+      "command": "npm run dev",
+      "name": "Run npm run dev",
+      "request": "launch",
+      "type": "node-terminal"
+    },
+    {
       "name": "Next.js: attach (container)",
       "type": "node",
       "request": "attach",
       "port": 9229,
       "address": "localhost",
+      "localRoot": "${workspaceFolder}",
+      "remoteRoot": "/app",
       "restart": true,
+      "autoAttachChildProcesses": true,
       "skipFiles": ["<node_internals>/**", "node_modules/**"],
       "sourceMaps": true,
       "resolveSourceMapLocations": [
@@ -20,10 +29,9 @@
         "webpack:///./*": "${workspaceFolder}/*",
         "webpack:///./~/*": "${workspaceFolder}/node_modules/*",
         "webpack:///../*": "${workspaceFolder}/../*",
-        "webpack:///*": "*",
+        "/_next/*": "${workspaceFolder}/.next/*",
         "meteor://💻app/*": "${workspaceFolder}/*"
-      },
-      "autoAttachChildProcesses": false
+      }
     },
     {
       "name": "Next.js: launch local",
@@ -31,16 +39,20 @@
       "request": "launch",
       "runtimeExecutable": "node",
       "runtimeArgs": [
+        "--inspect",
         "${workspaceFolder}/node_modules/next/dist/bin/next",
         "dev",
-        "--hostname", "localhost",
-        "--port", "3000"
+        "--hostname",
+        "localhost",
+        "--port",
+        "3000"
       ],
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "internalConsoleOptions": "neverOpen",
       "skipFiles": ["<node_internals>/**", "node_modules/**"],
       "sourceMaps": true,
+      "autoAttachChildProcesses": true,
       "resolveSourceMapLocations": [
         "${workspaceFolder}/**",
         "!**/node_modules/**"
@@ -51,10 +63,9 @@
         "webpack:///./*": "${workspaceFolder}/*",
         "webpack:///./~/*": "${workspaceFolder}/node_modules/*",
         "webpack:///../*": "${workspaceFolder}/../*",
-        "webpack:///*": "*",
+        "/_next/*": "${workspaceFolder}/.next/*",
         "meteor://💻app/*": "${workspaceFolder}/*"
       },
-      "autoAttachChildProcesses": true,
       "env": {
         "NODE_ENV": "development"
       }
@@ -68,7 +79,8 @@
       "sourceMaps": true,
       "sourceMapPathOverrides": {
         "webpack://_N_E/*": "${workspaceFolder}/*",
-        "webpack://_N_E/./*": "${workspaceFolder}/*"
+        "webpack://_N_E/./*": "${workspaceFolder}/*",
+        "/_next/*": "${workspaceFolder}/.next/*"
       }
     },
     {
@@ -80,8 +92,16 @@
       "sourceMaps": true,
       "sourceMapPathOverrides": {
         "webpack://_N_E/*": "${workspaceFolder}/*",
-        "webpack://_N_E/./*": "${workspaceFolder}/*"
+        "webpack://_N_E/./*": "${workspaceFolder}/*",
+        "/_next/*": "${workspaceFolder}/.next/*"
       }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Full-Stack: Next.js + Chrome (local)",
+      "configurations": ["Next.js: launch local", "Chrome: local (3000)"],
+      "stopAll": true
     }
   ]
 }

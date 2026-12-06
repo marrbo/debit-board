@@ -6,6 +6,7 @@ import { Observation } from "@/models/Observation";
 import { User } from "@/models/User";
 import { requireSession } from "@/lib/api-auth";
 import { recordUserEvent } from "@/lib/observation-events";
+import { enrichObservationsMetadata } from "@/lib/observation-enrichment";
 import type { ObservationStatus } from "@/types/IObservation";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +19,7 @@ const VALID_STATUS: ObservationStatus[] = [
 ];
 
 const PATTERN_SELECT =
-  "_id name description recommendation score severity category " +
+  "_id name description recommendation score severity category origin " +
   "externalId externalLink externalIdCWE externalLinkCWE";
 
 /**
@@ -87,6 +88,11 @@ export async function GET(
     observation.recommendation = "";
     observation.pattern = null;
   }
+
+  await enrichObservationsMetadata({
+    tenantId: String(tenantId),
+    observations: [observation as unknown as Record<string, any>],
+  });
 
   return NextResponse.json(observation);
 }

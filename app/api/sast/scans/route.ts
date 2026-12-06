@@ -1,6 +1,6 @@
 // app/api/sast/scans/route.ts
 import { type NextRequest } from "next/server";
-import { SASTScan } from "@/models/SASTScan";
+import { Scan } from "@/models/Scan";
 import { handleGenericGet } from "@/lib/api-handler";
 import { connectToDatabase } from "@/lib/mongodb";
 import { requireSession } from "@/lib/api-auth";
@@ -30,8 +30,9 @@ export async function GET(req: NextRequest) {
     searchParams.get("search") || searchParams.get("q") || "";
 
   return handleGenericGet(req, {
-    model: SASTScan,
+    model: Scan,
     defaultSort: "scanDate",
+    additionalMatch: { type: "sast" },
     overrideSearchQuery: searchQueryRaw,
     all: isAll,
     projection: {

@@ -9,7 +9,7 @@ export default defineConfig({
     globals: true,
     setupFiles: './setupTests.ts',
     include: ['**/*.{test,spec}.{ts,tsx}'],
-    exclude: ['node_modules', 'dist'],
+    exclude: ['node_modules', 'dist', '.next'],
     coverage: {
       reporter: ['html', 'text-summary'],
     },

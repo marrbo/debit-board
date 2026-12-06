@@ -10,6 +10,8 @@ export interface IRepository extends GitRepository, Document {
   name: string; // Nome do repositório no Azure
   azureRepoId: string; // GUID do repositório no Azure
   url: string; // URL do repositório no Azure
+  scanTargetBaseUrl?: string | null; // URL base da aplicação/alvo para scans DAST
+  dastIgnoreSsl?: boolean;
   syncDate: Date; // Última data de sincronização
   createdAt: Date;
 

@@ -10,6 +10,7 @@ import mongoose from "mongoose";
 import { toObjectId, toObjectIds } from "@/lib/mongo-id";
 import * as Sentry from "@sentry/nextjs";
 import { requireRole } from "@/lib/api-auth";
+import { ensureGlobalTeam } from "@/lib/tenant";
 
 /**
  * Lista recursos do endpoint /api/teams.
@@ -28,6 +29,13 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const includeGlobal = searchParams.get("includeGlobal") !== "false";
   const isAll = searchParams.get("all") === "true";
+
+  const { tenantId } = await getServerSessionIds().catch(() => ({
+    tenantId: null,
+  }));
+  if (tenantId) {
+    await ensureGlobalTeam(tenantId).catch(() => {});
+  }
 
   const additionalMatch: Record<string, unknown> = {};
   if (!includeGlobal) {

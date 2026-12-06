@@ -13,7 +13,7 @@ interface Tab {
 }
 
 const TABS: Tab[] = [
-  { href: "/sast", label: "Histórico", icon: ShieldKeyhole },
+  { href: "/scans?tab=sast", label: "Scans", icon: ShieldKeyhole },
   { href: "/sast/timeline", label: "Timeline", icon: Activity },
 ];
 

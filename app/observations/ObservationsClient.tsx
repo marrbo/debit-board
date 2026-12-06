@@ -75,29 +75,52 @@ export default function ObservationsClient({
     return selected?.isGlobal ? "all" : teamId;
   }, [teamId, teams]);
 
+  // Debounce para evitar múltiplas requisições PATCH quando o usuário
+  // altera rapidamente vários responsáveis na lista.
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const handleUpdateAssignee = useCallback(
     async (id: string, value: string | null) => {
-      try {
-        const res = await fetch(`/api/observations/${id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ assignedTo: value }),
-        });
-        if (res.ok) {
-          setRefreshKey((prev) => prev + 1);
-          setSelectedObservation((prev) => {
-            if (!prev || prev._id.toString() !== id) return prev;
-            return { ...prev, assignedTo: value || undefined } as IObservation;
-          });
-        } else {
-          alert("Erro ao atualizar responsável");
-        }
-      } catch {
-        alert("Erro de rede ao atualizar responsável");
+      // Cancela o disparo pendente anterior
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
       }
+
+      debounceRef.current = setTimeout(async () => {
+        try {
+          const res = await fetch(`/api/observations/${id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ assignedTo: value }),
+          });
+          if (res.ok) {
+            setRefreshKey((prev) => prev + 1);
+            setSelectedObservation((prev) => {
+              if (!prev || prev._id.toString() !== id) return prev;
+              return {
+                ...prev,
+                assignedTo: value || undefined,
+              } as IObservation;
+            });
+          } else {
+            alert("Erro ao atualizar responsável");
+          }
+        } catch {
+          alert("Erro de rede ao atualizar responsável");
+        }
+      }, 300);
     },
     [],
   );
+
+  // Limpa qualquer debounce pendente ao desmontar o componente
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+      }
+    };
+  }, []);
 
   const handleSearch = useCallback((newQuery: string) => {
     setSearchQuery(newQuery);
@@ -260,6 +283,7 @@ export default function ObservationsClient({
           endpoint="/api/observations"
           columns={columns}
           searchDbqlId={searchQuery}
+          defaultSort={{ field: "firstSeen", order: "desc" }}
           refreshKey={refreshKey}
           teamId={effectiveTeamId}
           range={

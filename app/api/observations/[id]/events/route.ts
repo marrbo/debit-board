@@ -2,6 +2,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { ObservationEvent } from "@/models/ObservationEvent";
+import { Observation } from "@/models/Observation";
+import { Scan } from "@/models/Scan";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
 
@@ -51,6 +53,41 @@ export async function GET(
     .sort({ at: -1 })
     .limit(limit + 1)
     .lean();
+
+  // Backfill automático de evento inicial para observações DAST criadas antes do tracking de Activity
+  if (events.length === 0 && !before && tenantId) {
+    const obs = await Observation.findOne({ _id: observationId, tenantId })
+      .select("_id scanId patternId query filePath firstSeen branch category")
+      .lean();
+    if (obs && (obs.branch === "live" || obs.category === "DAST")) {
+      const scan = obs.scanId
+        ? await Scan.findById(obs.scanId).select("_id scanId").lean()
+        : null;
+      const detectedEvent = await ObservationEvent.create({
+        tenantId,
+        type: "detected",
+        at: obs.firstSeen ?? new Date(),
+        actor: scan
+          ? {
+              type: "scan",
+              scanId: scan._id,
+              displayName: scan.scanId || String(scan._id),
+            }
+          : { type: "system", displayName: "OWASP ZAP" },
+        observationIds: [obs._id],
+        patternId: obs.patternId,
+        patternName: obs.query,
+        metadata: {
+          observationCount: 1,
+          files: obs.filePath ? [obs.filePath] : [],
+        },
+      });
+      return NextResponse.json({
+        events: [detectedEvent.toObject()],
+        nextBefore: null,
+      });
+    }
+  }
 
   const hasMore = events.length > limit;
   const sliced = hasMore ? events.slice(0, limit) : events;

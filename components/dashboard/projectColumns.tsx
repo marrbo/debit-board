@@ -176,6 +176,7 @@ export const projectColumns: Column<any>[] = [
   },
   {
     key: "lastScan",
+    sortKey: "syncDate",
     label: "Last scan",
     sortable: true,
     width: "120px",

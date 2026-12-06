@@ -1,7 +1,8 @@
 // hooks/useDashboardProfiles.ts
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useSession } from "next-auth/react";
 import type {
   DashboardProfileKind,
   DashboardProfileVisibility,
@@ -35,23 +36,13 @@ export interface UseDashboardProfilesResult {
 
 // ============================================================
 // Store singleton — compartilhado entre TODAS as instâncias do hook.
-//
-// Motivo: `DashboardProfileBar` e `app/page.tsx` chamam o mesmo hook.
-// Sem estado global, cada instância teria seu próprio cache e o
-// dropdown não veria perfis criados pela outra ponta.
 // ============================================================
 let profilesCache: IDashboardProfile[] = [];
-let loadingCache = true;
+let loadingCache = false;
+let loadedKey: string | null = null;
 const listeners = new Set<() => void>();
 let inflight: Promise<void> | null = null;
 
-/**
- * Snapshots estáticos para SSR e primeira hidratação.
- *
- * Precisam ser **referências estáveis** — `useSyncExternalStore`
- * compara com `Object.is` e, se o valor mudar de referência a cada
- * render, entra em loop infinito.
- */
 const SERVER_PROFILES_SNAPSHOT: IDashboardProfile[] = [];
 const SERVER_LOADING_SNAPSHOT = true;
 
@@ -82,24 +73,37 @@ function getServerLoadingSnapshot(): boolean {
   return SERVER_LOADING_SNAPSHOT;
 }
 
+function resetProfilesCache() {
+  if (profilesCache.length === 0 && !loadingCache && loadedKey === null) return;
+  profilesCache = [];
+  loadingCache = false;
+  loadedKey = null;
+  emit();
+}
+
 /**
  * Refetch dos perfis. Coalescido: chamadas concorrentes reaproveitam
- * o mesmo request in-flight — evita N requests quando duas instâncias
- * montam ao mesmo tempo.
+ * o mesmo request in-flight. Só marca `loadedKey` quando `res.ok`,
+ * permitindo retry automático se a sessão ainda não estava pronta.
  */
-async function fetchProfiles(): Promise<void> {
+async function fetchProfiles(sessionKey?: string | null): Promise<void> {
   if (inflight) return inflight;
 
   loadingCache = true;
   emit();
 
   inflight = fetch("/api/dashboard-profiles", { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : { data: [] }))
-    .then((json: { data?: IDashboardProfile[] }) => {
-      profilesCache = json.data ?? [];
+    .then(async (r) => {
+      if (!r.ok) {
+        loadedKey = null;
+        return;
+      }
+      const json = (await r.json()) as { data?: IDashboardProfile[] };
+      profilesCache = Array.isArray(json.data) ? json.data : [];
+      if (sessionKey) loadedKey = sessionKey;
     })
     .catch(() => {
-      profilesCache = [];
+      loadedKey = null;
     })
     .finally(() => {
       loadingCache = false;
@@ -110,15 +114,11 @@ async function fetchProfiles(): Promise<void> {
   return inflight;
 }
 
-// Bootstrap: dispara uma vez quando o módulo é carregado no client.
-if (typeof window !== "undefined") {
-  void fetchProfiles();
-}
-
 // ============================================================
 // Hook público
 // ============================================================
 export function useDashboardProfiles(): UseDashboardProfilesResult {
+  const { data: session, status } = useSession();
   const profiles = useSyncExternalStore(
     subscribe,
     getProfilesSnapshot,
@@ -130,17 +130,35 @@ export function useDashboardProfiles(): UseDashboardProfilesResult {
     getServerLoadingSnapshot,
   );
 
-  const refresh = useCallback(async () => {
-    await fetchProfiles();
-  }, []);
+  const userSub = session?.user?.sub ?? "";
+  const tenantId = session?.user?.tenantId ?? "";
+  const sessionKey =
+    status === "authenticated" && userSub ? `${userSub}:${tenantId}` : null;
 
-  const favorite = useCallback(async (id: string) => {
-    const res = await fetch(`/api/dashboard-profiles/${id}/favorite`, {
-      method: "PUT",
-    });
-    if (!res.ok) return;
-    await fetchProfiles();
-  }, []);
+  useEffect(() => {
+    if (status === "unauthenticated") {
+      resetProfilesCache();
+      return;
+    }
+    if (status === "authenticated" && sessionKey && loadedKey !== sessionKey) {
+      void fetchProfiles(sessionKey);
+    }
+  }, [status, sessionKey]);
+
+  const refresh = useCallback(async () => {
+    await fetchProfiles(sessionKey);
+  }, [sessionKey]);
+
+  const favorite = useCallback(
+    async (id: string) => {
+      const res = await fetch(`/api/dashboard-profiles/${id}/favorite`, {
+        method: "PUT",
+      });
+      if (!res.ok) return;
+      await fetchProfiles(sessionKey);
+    },
+    [sessionKey],
+  );
 
   const updateLayout = useCallback(
     async (id: string, layout: IDashboardWidgetRef[]) => {
@@ -153,9 +171,9 @@ export function useDashboardProfiles(): UseDashboardProfilesResult {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || "Erro ao salvar layout no perfil.");
       }
-      await fetchProfiles();
+      await fetchProfiles(sessionKey);
     },
-    [],
+    [sessionKey],
   );
 
   const create = useCallback(
@@ -169,22 +187,25 @@ export function useDashboardProfiles(): UseDashboardProfilesResult {
       if (!res.ok) {
         throw new Error(data.error || "Erro ao criar perfil.");
       }
-      await fetchProfiles();
+      await fetchProfiles(sessionKey);
       return data as IDashboardProfile;
     },
-    [],
+    [sessionKey],
   );
 
-  const remove = useCallback(async (id: string) => {
-    const res = await fetch(`/api/dashboard-profiles/${id}`, {
-      method: "DELETE",
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(err.error || "Erro ao remover perfil.");
-    }
-    await fetchProfiles();
-  }, []);
+  const remove = useCallback(
+    async (id: string) => {
+      const res = await fetch(`/api/dashboard-profiles/${id}`, {
+        method: "DELETE",
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Erro ao remover perfil.");
+      }
+      await fetchProfiles(sessionKey);
+    },
+    [sessionKey],
+  );
 
   return { profiles, loading, refresh, favorite, updateLayout, create, remove };
 }

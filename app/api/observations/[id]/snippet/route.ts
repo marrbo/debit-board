@@ -7,6 +7,7 @@ import { Tenant } from "@/models/Tenant";
 import https from "node:https";
 import { URL } from "node:url";
 import { getServerSessionIds } from "@/lib/session-server";
+import { buildAzureCollectionBaseUrl } from "@/lib/azure-url";
 
 async function azureFetch(urlString: string, pat: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -108,7 +109,7 @@ export async function GET(
   await connectToDatabase();
   // 🔥 Popula o padrão para trazer os dados mais atualizados
   const issue = await Observation.findById(params.id).populate("patternId");
-  if (!issue || issue.tenantId.toString() === tenantId) {
+  if (!issue || issue.tenantId.toString() !== tenantId) {
     return NextResponse.json({ error: "Issue not found" }, { status: 404 });
   }
 
@@ -124,12 +125,11 @@ export async function GET(
     );
   }
 
-  const { instanceUrl, azureCollection, pat } = tenant.azureSettings;
+  const { pat } = tenant.azureSettings;
   const { project, repository, filePath, branch, hits, patternId } = issue;
 
-  const baseUrl = instanceUrl.replace(/\/+$/, "");
-  const cleanCollection = azureCollection.replace(/^\/+|\/+$/g, "");
-  const url = `${baseUrl}/tfs/${cleanCollection}/${project}/_apis/git/repositories/${repository}/items?path=${encodeURIComponent(filePath)}&versionDescriptor.versionType=branch&versionDescriptor.version=${encodeURIComponent(branch)}&includeContent=true&api-version=7.1`;
+  const collectionBase = buildAzureCollectionBaseUrl(tenant.azureSettings);
+  const url = `${collectionBase}/${encodeURIComponent(project)}/_apis/git/repositories/${encodeURIComponent(repository)}/items?path=${encodeURIComponent(filePath)}&versionDescriptor.versionType=branch&versionDescriptor.version=${encodeURIComponent(branch)}&includeContent=true&api-version=7.1`;
 
   try {
     const fileContent = await azureFetch(url, pat);

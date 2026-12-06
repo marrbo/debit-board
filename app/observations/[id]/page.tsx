@@ -3,6 +3,7 @@
 import { useEffect, useState, useRef, use } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter, usePathname } from "next/navigation";
+import { buildAzureRepoWebUrl } from "@/lib/azure-url";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -16,8 +17,7 @@ import { oneDark } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { formatDistanceToNow } from "date-fns";
 import { ptBR } from "date-fns/locale";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import MarkdownRenderer from "@/components/MarkdownRenderer";
 import { useResolvedTheme } from "@/hooks/useResolvedTheme";
 import { useSlideToggle } from "@/hooks/useLocalSettings";
 
@@ -93,6 +93,17 @@ export default function IssueDetailPage(props: {
   // =========================================================================
   useEffect(() => {
     if (!issue) return;
+
+    const isDastIssue = Boolean(
+      issue.scanOrigin === "zap" ||
+        issue.scanType === "dast" ||
+        issue.category === "DAST" ||
+        issue.branch === "live" ||
+        issue.patternId?.origin === "zap",
+    );
+    if (isDastIssue) {
+      return;
+    }
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -187,13 +198,54 @@ export default function IssueDetailPage(props: {
     );
 
   const pattern = issue.patternId || null;
-  const azureUrl = `${session?.user?.azureSettings?.instanceUrl || ""}/tfs/${
-    session?.user?.azureSettings?.azureCollection || ""
-  }/${issue.project}/_git/${issue.repository}?path=${
-    issue.filePath
-  }&version=GB${issue.branch}&_a=contents`;
+  const isDastIssue = Boolean(
+    issue.scanOrigin === "zap" ||
+      issue.scanType === "dast" ||
+      issue.category === "DAST" ||
+      issue.branch === "live" ||
+      pattern?.origin === "zap",
+  );
+  const azureBaseRepoUrl = session?.user?.azureSettings?.instanceUrl
+    ? buildAzureRepoWebUrl(
+        session.user.azureSettings,
+        issue.project,
+        issue.repository,
+      )
+    : "";
+  const azureUrl = azureBaseRepoUrl
+    ? `${azureBaseRepoUrl}?path=${issue.filePath}&version=GB${issue.branch}&_a=contents`
+    : "#";
+  const repoUrl = issue.repositoryUrl || azureBaseRepoUrl || null;
 
   const renderSnippetContent = () => {
+    if (isDastIssue) {
+      return (
+        <div className="space-y-4">
+          {issue.targetUrl && (
+            <div className="rounded-lg border border-default bg-page/50 px-4 py-3 text-xs">
+              <span className="text-muted uppercase text-[10px] font-semibold block mb-1">
+                URL Base do Scan DAST
+              </span>
+              <span className="font-mono text-heading break-all">
+                {issue.targetUrl}
+              </span>
+            </div>
+          )}
+          <div className="rounded-lg border border-default bg-page/40 p-4 text-sm">
+            {issue.snippet ? (
+              <MarkdownRenderer content={issue.snippet} />
+            ) : (
+              <p className="text-muted text-sm m-0">
+                Alerta registrado pelo OWASP ZAP no endpoint{" "}
+                <code className="font-mono">{issue.filePath}</code> sem trecho
+                bruto de resposta anexado.
+              </p>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     if (loadingSnippets) {
       return (
         <div className="flex flex-col items-center justify-center h-44 border border-default dark:border-strong rounded-lg bg-surface/50">
@@ -423,11 +475,13 @@ export default function IssueDetailPage(props: {
               {activeTab === "why" && (
                 <div className="space-y-4 text-sm leading-relaxed">
                   <BookOpen className="w-5 h-5 text-brand mb-2" />
-                  <div className="prose prose-slate dark:prose-invert max-w-none min-h-[350px] max-h-[550px] overflow-auto p-3">
-                    <Markdown remarkPlugins={[remarkGfm]}>
-                      {pattern?.description ||
-                        "Não há descrição cadastrada no sistema para este padrão."}
-                    </Markdown>
+                  <div className="max-w-none min-h-[350px] max-h-[550px] overflow-auto p-3">
+                    <MarkdownRenderer
+                      content={
+                        pattern?.description ||
+                        "Não há descrição cadastrada no sistema para este padrão."
+                      }
+                    />
                   </div>
                 </div>
               )}
@@ -435,11 +489,13 @@ export default function IssueDetailPage(props: {
               {activeTab === "fix" && (
                 <div className="space-y-4 text-sm leading-relaxed">
                   <BookOpen className="w-5 h-5 text-success mb-2" />
-                  <div className="prose prose-slate dark:prose-invert max-w-none min-h-[362px] max-h-[550px] overflow-auto p-3">
-                    <Markdown remarkPlugins={[remarkGfm]}>
-                      {pattern?.recommendation ||
-                        "Não há recomendação cadastrada no sistema para este padrão."}
-                    </Markdown>
+                  <div className="max-w-none min-h-[362px] max-h-[550px] overflow-auto p-3">
+                    <MarkdownRenderer
+                      content={
+                        pattern?.recommendation ||
+                        "Não há recomendação cadastrada no sistema para este padrão."
+                      }
+                    />
                   </div>
                 </div>
               )}
@@ -453,14 +509,41 @@ export default function IssueDetailPage(props: {
             <h3 className="text-[10px] font-bold text-muted uppercase tracking-wider mb-3">
               Actions
             </h3>
-            <a
-              href={azureUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center justify-center gap-2 w-full bg-apple-tertiary-light/10 hover:bg-apple-tertiary-light/20 py-2.5 rounded-lg text-sm font-medium text-heading transition-colors border border-default dark:border-transparent"
-            >
-              Ver no Azure <ExternalLink className="w-4 h-4" />
-            </a>
+            <div className="space-y-2">
+              {isDastIssue ? (
+                <>
+                  {repoUrl && (
+                    <a
+                      href={repoUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-center gap-2 w-full bg-apple-tertiary-light/10 hover:bg-apple-tertiary-light/20 py-2.5 rounded-lg text-sm font-medium text-heading transition-colors border border-default dark:border-transparent"
+                    >
+                      Acessar repositório <ExternalLink className="w-4 h-4" />
+                    </a>
+                  )}
+                  {issue.targetUrl && (
+                    <a
+                      href={issue.targetUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center justify-center gap-2 w-full bg-purple-500/10 hover:bg-purple-500/20 py-2 rounded-lg text-xs font-medium text-purple-400 transition-colors border border-purple-500/30"
+                    >
+                      Abrir URL Alvo <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </>
+              ) : (
+                <a
+                  href={azureUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-center gap-2 w-full bg-apple-tertiary-light/10 hover:bg-apple-tertiary-light/20 py-2.5 rounded-lg text-sm font-medium text-heading transition-colors border border-default dark:border-transparent"
+                >
+                  Ver no Azure <ExternalLink className="w-4 h-4" />
+                </a>
+              )}
+            </div>
           </div>
 
           <div className="bg-surface dark:bg-surface border border-default dark:border-strong rounded-lg p-5 shadow-sm divide-y divide-apple-border-light/50 dark:divide-apple-border-dark/50">
@@ -469,6 +552,12 @@ export default function IssueDetailPage(props: {
                 Origem
               </h3>
               <div className="space-y-2 text-sm">
+                <div className="flex justify-between">
+                  <span className="text-muted text-xs">Scanner</span>
+                  <span className="font-medium text-xs">
+                    {isDastIssue ? "OWASP ZAP (DAST)" : "Azure Search Code"}
+                  </span>
+                </div>
                 <div className="flex justify-between">
                   <span className="text-muted text-xs">Project</span>
                   <span className="font-medium text-xs">{issue.project}</span>
@@ -484,9 +573,13 @@ export default function IssueDetailPage(props: {
                   <span className="font-medium text-xs">{issue.branch}</span>
                 </div>
                 <div className="flex justify-between items-end">
-                  <span className="text-muted text-xs">Source file</span>
+                  <span className="text-muted text-xs">
+                    {isDastIssue ? "Endpoint" : "Source file"}
+                  </span>
                   <span className="font-mono text-right text-xs w-2/3 break-all bg-page/30 px-2 py-0.5 rounded">
-                    {issue.filePath.split("/").pop().trim()}
+                    {isDastIssue
+                      ? issue.filePath
+                      : issue.filePath.split("/").pop().trim()}
                   </span>
                 </div>
               </div>

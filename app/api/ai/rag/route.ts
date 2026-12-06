@@ -1,8 +1,14 @@
 // app/api/ai/rag/route.ts
 import type { NextRequest } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
-import { streamChat } from "@/lib/ollama";
+import { streamWithAiProfile } from "@/lib/ai/ai-provider";
+import { resolveAiProfileForTenant } from "@/lib/connectors/connector-config-service";
 import AiEmbedding from "@/models/AiEmbedding";
+import { requireSession, getAuthTenantObjectId } from "@/lib/api-auth";
+import {
+  formatInsightsSnapshotForAI,
+  loadTenantInsightsSnapshot,
+} from "@/lib/ai/insights-service";
 import { buildLiveContext } from "@/lib/ai/live-context";
 import { Team } from "@/models/Team";
 import { getCachedEmbedding } from "@/lib/ai/embedding-cache";
@@ -381,15 +387,28 @@ async function retrieveStaticChunks(
  *         description: Ollama indisponível.
  */
 export async function POST(req: NextRequest) {
+  const auth = await requireSession();
+  if (auth.ok === false) return auth.response;
+
+  const tenantId = getAuthTenantObjectId(auth, req.headers.get("x-tenant-id"));
+
   const body = await req.json();
   const {
     query,
     context: contextLabel = "general",
     history = [],
+    filters,
   } = body as {
     query: string;
     context?: string;
     history?: HistoryMessage[];
+    filters?: {
+      teamId?: string;
+      q?: string;
+      range?: string;
+      from?: string;
+      to?: string;
+    };
   };
 
   if (!query) {
@@ -412,7 +431,22 @@ export async function POST(req: NextRequest) {
   let usedFollowUp = false;
 
   try {
-    live = await buildLiveContext(query);
+    if (contextLabel === "insights" && tenantId) {
+      const snapshot = await loadTenantInsightsSnapshot({
+        tenantId,
+        teamId: filters?.teamId,
+        q: filters?.q,
+        range: filters?.range,
+        from: filters?.from,
+        to: filters?.to,
+      });
+      live = {
+        context: formatInsightsSnapshotForAI(snapshot),
+        sections: ["insights-aspm-apm"],
+      };
+    } else {
+      live = await buildLiveContext(query);
+    }
   } catch (err) {
     console.error("[rag] buildLiveContext falhou:", err);
   }
@@ -543,9 +577,14 @@ ${query}
       };
 
       try {
+        const aiProfile = await resolveAiProfileForTenant(
+          tenantId,
+          contextLabel === "insights" ? "insights" : "central",
+        );
+
         // ---- 1. Bufferiza a resposta completa do LLM ----
         let raw = "";
-        for await (const chunk of streamChat(messages)) {
+        for await (const chunk of streamWithAiProfile(aiProfile, messages)) {
           if (finished) continue;
 
           const idx = chunk.indexOf("[FIM");

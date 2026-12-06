@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   Puzzle,
   Activity,
+  Sparkles,
 } from "lucide-react";
 import { SiOpenapiinitiative } from "react-icons/si";
 import type { Role } from "./permissions";
@@ -43,6 +44,8 @@ export interface NavItem {
   slot: NavSlot;
   group?: string;
   teamAware?: boolean;
+  /** Nível canônico da hierarquia ASPM (Tenant > Team > Project > Repository). */
+  aspmScope?: "tenant" | "team" | "project" | "repository";
   /**
    * Papéis que podem ver este item. `undefined` ou `[]` → todos.
    * Substitui o antigo `adminOnly` (mantido por compatibilidade).
@@ -90,14 +93,78 @@ export const NAVIGATION: NavItem[] = [
     order: 1,
   },
   {
-    href: "/sast",
-    label: "Scan",
-    title: "SAST Scanner",
-    subtitle: "Executa o scanner e acompanhe o histórico de execuções",
+    href: "/scans",
+    label: "Scans",
+    title: "Scans de Segurança",
+    subtitle: "SAST, DAST (OWASP ZAP) e Azure Code Search",
     icon: ShieldKeyhole,
     slot: "primary",
     teamAware: true,
     order: 2,
+  },
+  {
+    href: "/insights",
+    label: "Insights",
+    title: "Insights (beta)",
+    subtitle:
+      "Correlação de observações, APM (Datadog/Dynatrace) e recomendações",
+    icon: Sparkles,
+    slot: "primary",
+    teamAware: true,
+    aspmScope: "tenant",
+    order: 3,
+  },
+  {
+    href: "/projects",
+    label: "Projetos",
+    title: "Projetos",
+    subtitle: "Projetos do Tenant e seus repositórios vinculados",
+    icon: FolderGit2,
+    slot: "primary",
+    teamAware: true,
+    aspmScope: "project",
+    order: 4,
+  },
+  {
+    href: "/settings/repositories",
+    label: "Repos",
+    title: "Repositórios",
+    subtitle: "Repositórios Git sincronizados com o Tenant",
+    icon: GitBranchPlus,
+    slot: "primary",
+    teamAware: true,
+    aspmScope: "repository",
+    order: 5,
+  },
+  {
+    href: "/sast",
+    label: "SAST",
+    title: "SAST Scanner",
+    subtitle: "Executa o scanner e acompanhe o histórico de execuções",
+    icon: ShieldKeyhole,
+    slot: "hidden",
+    teamAware: true,
+    order: 3,
+  },
+  {
+    href: "/dast",
+    label: "DAST",
+    title: "DAST Scanner",
+    subtitle: "Executa o scanner e acompanhe o histórico de execuções",
+    icon: ShieldKeyhole,
+    slot: "hidden",
+    teamAware: true,
+    order: 4,
+  },
+  {
+    href: "/azure-search-code",
+    label: "Azure Code Search",
+    title: "Azure Code Search",
+    subtitle: "Busca interativa de código nos repositórios Azure DevOps",
+    icon: ShieldKeyhole,
+    slot: "hidden",
+    teamAware: false,
+    order: 5,
   },
   {
     href: "/sast/timeline",
@@ -107,7 +174,7 @@ export const NAVIGATION: NavItem[] = [
     icon: Activity,
     slot: "hidden", // não aparece na sidebar; resolvido pelo Header
     teamAware: true,
-    order: 3,
+    order: 6,
   },
 
   // ============================================================
@@ -153,26 +220,6 @@ export const NAVIGATION: NavItem[] = [
     slot: "settings",
     group: "Organização",
     order: 1,
-  },
-  {
-    href: "/settings/projects",
-    label: "Projetos",
-    title: "Projetos",
-    subtitle: "Projetos do Tenant e seus repositórios vinculados",
-    icon: FolderGit2,
-    slot: "settings",
-    group: "Organização",
-    order: 2,
-  },
-  {
-    href: "/settings/repositories",
-    label: "Repositórios",
-    title: "Repositórios",
-    subtitle: "Repositórios Git sincronizados com o Tenant",
-    icon: GitBranchPlus,
-    slot: "settings",
-    group: "Organização",
-    order: 3,
   },
   {
     href: "/settings/teams",
@@ -243,6 +290,29 @@ export const NAVIGATION: NavItem[] = [
     order: 3,
   },
   {
+    href: "/settings/cicd",
+    label: "CI/CD & PR Gate",
+    title: "Política CI/CD & PR Gate",
+    subtitle: "Break build configurável por severidade e webhooks de PR",
+    icon: ShieldCheck,
+    slot: "settings",
+    group: "Organização",
+    aspmScope: "tenant",
+    order: 6,
+  },
+  {
+    href: "/settings/connectors",
+    label: "Conectores",
+    title: "Conectores & Extensões",
+    subtitle: "Manifestos versionados SAST, DAST, SCA e APM",
+    icon: Puzzle,
+    slot: "settings",
+    group: "Administração",
+    requiredRoles: ["admin"],
+    aspmScope: "tenant",
+    order: 6,
+  },
+  {
     href: "#",
     label: "Auth (OpenID)",
     icon: ShieldCheck,
@@ -251,16 +321,6 @@ export const NAVIGATION: NavItem[] = [
     requiredRoles: ["admin"],
     disabled: true,
     order: 4,
-  },
-  {
-    href: "#",
-    label: "Integrations (Azure)",
-    icon: Puzzle,
-    slot: "settings",
-    group: "Administração",
-    requiredRoles: ["admin"],
-    disabled: true,
-    order: 5,
   },
 ];
 

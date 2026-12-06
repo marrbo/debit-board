@@ -1,11 +1,15 @@
 // app/api/sast/run/route.ts
 import { NextResponse, type NextRequest } from "next/server";
-import { connectToDatabase } from "@/lib/mongodb";
+import {
+  connectToDatabase,
+  insertManyBatched,
+  bulkWriteBatched,
+} from "@/lib/mongodb";
 import { User } from "@/models/User";
 import { Tenant } from "@/models/Tenant";
 import { VulnerabilityPattern } from "@/models/VulnerabilityPattern";
 import { ScanProfile } from "@/models/ScanProfile";
-import { SASTScan } from "@/models/SASTScan";
+import { Scan, buildScanId } from "@/models/Scan";
 import { SASTScanResult } from "@/models/SASTScanResult";
 import { Observation } from "@/models/Observation";
 import { executeSearch } from "@/lib/azureSearch";
@@ -15,10 +19,18 @@ import type { IScanProfile } from "@/types/IScanProfile";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
 import { aggregateRisk, type RiskFinding, type RiskSeverity } from "@/lib/risk";
+import { resolveScanScope } from "@/lib/scan-context";
 import {
   recordScanEvents,
   type ScanEventSource,
 } from "@/lib/observation-events";
+import https from "node:https";
+import {
+  runAiSastAnalysis,
+  type AiSastSourceFile,
+} from "@/lib/sast/ai-sast-engine";
+import type { AiSastDomain } from "@/types/IVulnerabilityPattern";
+import { buildAzureCollectionBaseUrl } from "@/lib/azure-url";
 
 // ============================================================
 // CONSTANTES DE EXCLUSÃO
@@ -67,6 +79,71 @@ const EXCLUDED_FILE_EXTENSIONS = [
 // PARALELISMO
 // ============================================================
 const SEARCH_CONCURRENCY = 8;
+
+const AI_DOMAIN_SEARCH_TERMS: Record<AiSastDomain, string> = {
+  injection_access: "eval OR exec OR query OR select",
+  auth_access_control: "jwt OR auth OR role OR session",
+  crypto_secrets_fips: "secret OR password OR apiKey OR md5",
+  ssrf_deserialization_xss: "fetch OR axios OR innerHTML OR dangerouslySetInnerHTML",
+  supply_chain_iac_cves: "FROM OR dependency OR dependencies OR version",
+};
+
+function deriveSearchFallback(pattern: Record<string, any>): string {
+  const preFilter =
+    typeof pattern.preFilterRegex === "string" ? pattern.preFilterRegex : "";
+  if (preFilter) {
+    const tokens = preFilter
+      .split(/[^a-zA-Z0-9_]+/)
+      .map((t: string) => t.trim())
+      .filter((t: string) => t.length >= 3)
+      .slice(0, 4);
+    if (tokens.length > 0) return tokens.join(" OR ");
+  }
+  const domain = pattern.promptDomain as AiSastDomain | undefined;
+  if (domain && AI_DOMAIN_SEARCH_TERMS[domain]) {
+    return AI_DOMAIN_SEARCH_TERMS[domain];
+  }
+  return "";
+}
+
+async function fetchAzureFileText(
+  urlString: string,
+  authHeader: string,
+  ignoreTls: boolean,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const url = new URL(urlString);
+    const agent = new https.Agent({ rejectUnauthorized: !ignoreTls });
+    const req = https.request(
+      {
+        hostname: url.hostname,
+        port: url.port || 443,
+        path: url.pathname + url.search,
+        method: "GET",
+        headers: { Authorization: authHeader },
+        agent,
+      },
+      (res) => {
+        let data = "";
+        res.on("data", (chunk) => {
+          if (data.length < 16384) data += chunk;
+        });
+        res.on("end", () => {
+          if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+            resolve(data.slice(0, 16384));
+          } else {
+            reject(new Error(`HTTP ${res.statusCode}`));
+          }
+        });
+      },
+    );
+    req.setTimeout(10000, () => {
+      req.destroy(new Error("Timeout fetching Azure file"));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 function createLimiter(concurrency: number) {
   let active = 0;
@@ -212,14 +289,26 @@ export async function POST(req: NextRequest) {
     const rawProfileId: unknown = body?.profileId;
     const profileId = typeof rawProfileId === "string" ? rawProfileId : null;
 
+    let scopeTeamId = typeof body?.teamId === "string" ? body.teamId : null;
+    let scopeProjectId =
+      typeof body?.projectId === "string" ? body.projectId : null;
+    let scopeRepositoryId =
+      typeof body?.repositoryId === "string" ? body.repositoryId : null;
+
     // ============================================================
     // SELEÇÃO DE PATTERNS
     // Prioridade: patternIds > rerunOfScanId > profileId > todos.
     // ============================================================
-    let patternFilter: Record<string, unknown> = {
+    const baseSastCriteria: Record<string, unknown> = {
       enabled: true,
       deprecated: { $ne: true },
+      origin: "debit-board",
+      category: { $ne: "DAST" },
+      dbId: { $not: /^ZAP-/i },
+      queryPattern: { $exists: true, $nin: ["", null] },
     };
+
+    let patternFilter: Record<string, unknown> = { ...baseSastCriteria };
     let profileName: string | null = null;
     let requestedPatternIds: string[] | null = null;
     let selectionSource: "explicit" | "rerun" | "profile" | "default" =
@@ -228,9 +317,8 @@ export async function POST(req: NextRequest) {
     if (explicitPatternIds) {
       requestedPatternIds = explicitPatternIds;
       patternFilter = {
+        ...baseSastCriteria,
         _id: { $in: explicitPatternIds },
-        enabled: true,
-        deprecated: { $ne: true },
       };
       selectionSource = "explicit";
     } else if (rerunOfScanId) {
@@ -242,10 +330,25 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const priorResult = await SASTScanResult.findOne({
-        scanId: scanObjId,
-        tenantId: tenant._id,
-      }).lean();
+      const [priorResult, priorScan] = await Promise.all([
+        SASTScanResult.findOne({
+          scanId: scanObjId,
+          tenantId: tenant._id,
+        }).lean(),
+        Scan.findOne({ _id: scanObjId, tenantId: tenant._id })
+          .select("teamId projectId repositoryId")
+          .lean(),
+      ]);
+
+      if (!scopeRepositoryId && !scopeProjectId && !scopeTeamId && priorScan) {
+        scopeTeamId = priorScan.teamId ? String(priorScan.teamId) : null;
+        scopeProjectId = priorScan.projectId
+          ? String(priorScan.projectId)
+          : null;
+        scopeRepositoryId = priorScan.repositoryId
+          ? String(priorScan.repositoryId)
+          : null;
+      }
 
       if (!priorResult) {
         return NextResponse.json(
@@ -330,27 +433,116 @@ export async function POST(req: NextRequest) {
 
     const activePatternIds = patterns.map((p) => p._id.toString());
 
-    const newScan = new SASTScan({
+    let scope;
+    try {
+      scope = await resolveScanScope({
+        tenantId: tenant._id,
+        teamId: scopeTeamId,
+        projectId: scopeProjectId,
+        repositoryId: scopeRepositoryId,
+      });
+    } catch (scopeErr: any) {
+      return NextResponse.json(
+        { error: scopeErr?.message || "Escopo de repositório inválido." },
+        { status: 404 },
+      );
+    }
+
+    const searchScopeProjects = scope.projectName
+      ? [scope.projectName]
+      : scope.teamProjectNames && scope.teamProjectNames.length > 0
+        ? scope.teamProjectNames
+        : undefined;
+    const searchScopeRepo = scope.repositoryName ?? undefined;
+
+    if (
+      !scope.projectName &&
+      scope.teamProjectNames !== null &&
+      scope.teamProjectNames.length === 0
+    ) {
+      return NextResponse.json(
+        { error: "O time selecionado não possui projetos associados." },
+        { status: 400 },
+      );
+    }
+
+    const recentRunning = await Scan.findOne({
       tenantId,
-      origin: "azure-search-code", // fixo enquanto só há um motor
-      scanDate: new Date(),
+      type: "sast",
       status: "running",
-      patternCount: 0,
+      repositoryId: scope.repositoryId ?? null,
+      projectId: scope.projectId ?? null,
+      scanDate: { $gte: new Date(Date.now() - 15_000) },
+    }).lean();
+
+    if (recentRunning) {
+      return NextResponse.json(
+        { error: "Já existe um scan SAST em execução para este alvo." },
+        { status: 409 },
+      );
+    }
+
+    const scanObjectId = new mongoose.Types.ObjectId();
+    const scanDate = new Date();
+    const newScan = new Scan({
+      _id: scanObjectId,
+      scanId: buildScanId(scanObjectId, scanDate),
+      tenantId,
+      type: "sast",
+      origin: "azure-search-code", // fixo enquanto só há um motor
+      scanDate,
+      status: "running",
+      patternCount: patterns.length,
       totalOccurrences: 0,
       failedPatterns: 0,
       summary: [],
+      teamId: scope.teamId,
+      teamName: scope.teamName,
+      projectId: scope.projectId,
+      projectName: scope.projectName,
+      repositoryId: scope.repositoryId,
+      repositoryName: scope.repositoryName,
       profileId: profileId ? toObjectId(profileId) : undefined,
       profileName: profileName ?? undefined,
       rerunOfScanId: rerunOfScanId ? toObjectId(rerunOfScanId) : undefined,
     });
     await newScan.save();
+    await Scan.collection.updateOne(
+      { _id: newScan._id },
+      {
+        $set: {
+          teamId: scope.teamId,
+          teamName: scope.teamName,
+          projectId: scope.projectId,
+          projectName: scope.projectName,
+          repositoryId: scope.repositoryId,
+          repositoryName: scope.repositoryName,
+          progress: {
+            completed: 0,
+            total: patterns.length,
+            stage: "searching",
+            message: `Buscando 0/${patterns.length} patterns...`,
+          },
+        },
+      },
+    );
 
     // ================== PROCESSAMENTO ==================
     try {
-      const existingObservations = await Observation.find({
+      const existingObsQuery: Record<string, unknown> = {
         tenantId,
         patternId: { $in: activePatternIds },
-      }).lean();
+      };
+      if (scope.repositoryName) {
+        existingObsQuery.repository = scope.repositoryName;
+      }
+      if (scope.projectName) {
+        existingObsQuery.project = scope.projectName;
+      } else if (scope.teamProjectNames && scope.teamProjectNames.length > 0) {
+        existingObsQuery.project = { $in: scope.teamProjectNames };
+      }
+
+      const existingObservations = await Observation.find(existingObsQuery).lean();
 
       const observationMap = new Map<string, any>();
       // Duplicatas pré-existentes — resolvidas em bloco no fim do scan.
@@ -384,26 +576,87 @@ export async function POST(req: NextRequest) {
       // FASE 1 — Fetch paralelo com concorrência limitada.
       // ========================================================
       const limit = createLimiter(SEARCH_CONCURRENCY);
+      let completedSearches = 0;
+      let lastProgressUpdateAt = 0;
 
-      const fetchOutcomes: PatternFetchOutcome[] = await Promise.all(
-        patterns.map((pattern) =>
+      const reportSearchProgress = () => {
+        completedSearches++;
+        const nowMs = Date.now();
+        if (
+          completedSearches === patterns.length ||
+          nowMs - lastProgressUpdateAt >= 800
+        ) {
+          lastProgressUpdateAt = nowMs;
+          void Scan.collection
+            .updateOne(
+              { _id: newScan._id },
+              {
+                $set: {
+                  "progress.completed": completedSearches,
+                  "progress.total": patterns.length,
+                  "progress.stage": "searching",
+                  "progress.message": `Buscando ${completedSearches}/${patterns.length} patterns...`,
+                },
+              },
+            )
+            .catch(() => {});
+        }
+      };
+
+      const aiPatternList = patterns.filter(
+        (p) =>
+          (p as any).engine === "ai_sast" || (p as any).origin === "ai-sast",
+      );
+      const aiPatternIdSet = new Set(
+        aiPatternList.map((p) => p._id.toString()),
+      );
+      const searchPatternList = patterns.filter(
+        (p) => !aiPatternIdSet.has(p._id.toString()),
+      );
+
+      const searchOutcomes: PatternFetchOutcome[] = await Promise.all(
+        searchPatternList.map((pattern) =>
           limit(async (): Promise<PatternFetchOutcome> => {
             const patternIdStr = pattern._id.toString();
+            const effectiveSearchQuery =
+              (typeof pattern.queryPattern === "string"
+                ? pattern.queryPattern.trim()
+                : "") || deriveSearchFallback(pattern as Record<string, any>);
+            const safeQuery =
+              effectiveSearchQuery ||
+              pattern.dbId ||
+              (pattern as any).promptDomain ||
+              pattern.name ||
+              "sast-rule";
             const base: Omit<PatternFetchOutcome, "results" | "error"> = {
               patternIdStr,
-              query: pattern.queryPattern,
+              query: safeQuery,
               category: pattern.category,
               severity: pattern.severity,
               slaHours: pattern.slaHours,
               name: pattern.name,
             };
 
+            if (!effectiveSearchQuery) {
+              return {
+                ...base,
+                results: [],
+                error: "Pattern sem queryPattern configurado.",
+              };
+            }
+
             try {
               const response = await executeSearch(
-                pattern.queryPattern,
+                effectiveSearchQuery,
                 settings,
                 ignoreTls,
                 tenantId,
+                searchScopeProjects || searchScopeRepo
+                  ? {
+                      projects: searchScopeProjects,
+                      repository: searchScopeRepo,
+                    }
+                  : undefined,
               );
 
               if (response.error) {
@@ -411,9 +664,20 @@ export async function POST(req: NextRequest) {
               }
 
               const filtered = response.results.filter(
-                (item: SearchItem) =>
-                  ["main", "master"].includes(item.branch) &&
-                  !isExcludedPath(item.path),
+                (item: SearchItem) => {
+                  if (!["main", "master"].includes(item.branch)) return false;
+                  if (isExcludedPath(item.path)) return false;
+                  if (
+                    searchScopeProjects &&
+                    !searchScopeProjects.includes(item.project)
+                  ) {
+                    return false;
+                  }
+                  if (searchScopeRepo && item.repository !== searchScopeRepo) {
+                    return false;
+                  }
+                  return true;
+                },
               );
 
               return { ...base, results: filtered, error: null };
@@ -423,9 +687,216 @@ export async function POST(req: NextRequest) {
                 results: null,
                 error: err?.message || String(err),
               };
+            } finally {
+              reportSearchProgress();
             }
           }),
         ),
+      );
+
+      // Execução real dos patterns de IA (5 domínios + anti-falso positivo literal)
+      const aiOutcomes: PatternFetchOutcome[] = [];
+      if (aiPatternList.length > 0) {
+        const aiDomains = Array.from(
+          new Set(
+            aiPatternList
+              .map((p) => (p as any).promptDomain as AiSastDomain | undefined)
+              .filter((d): d is AiSastDomain => Boolean(d)),
+          ),
+        );
+        const domainsToRun: AiSastDomain[] =
+          aiDomains.length > 0
+            ? aiDomains
+            : [
+                "injection_access",
+                "auth_access_control",
+                "crypto_secrets_fips",
+                "ssrf_deserialization_xss",
+                "supply_chain_iac_cves",
+              ];
+
+        let aiSourceFiles: AiSastSourceFile[] = Array.isArray(body?.files)
+          ? (body.files as AiSastSourceFile[])
+          : [];
+
+        if (aiSourceFiles.length === 0) {
+          const candidateMap = new Map<string, SearchItem>();
+          for (const dom of domainsToRun) {
+            if (candidateMap.size >= 15) break;
+            const term = AI_DOMAIN_SEARCH_TERMS[dom];
+            const res = await executeSearch(
+              term,
+              settings,
+              ignoreTls,
+              tenantId,
+              searchScopeProjects || searchScopeRepo
+                ? {
+                    projects: searchScopeProjects,
+                    repository: searchScopeRepo,
+                  }
+                : undefined,
+            ).catch(() => ({ results: [], hitCount: 0 }));
+
+            for (const item of res.results || []) {
+              if (!["main", "master"].includes(item.branch)) continue;
+              if (isExcludedPath(item.path)) continue;
+              if (
+                searchScopeProjects &&
+                !searchScopeProjects.includes(item.project)
+              ) {
+                continue;
+              }
+              if (searchScopeRepo && item.repository !== searchScopeRepo) {
+                continue;
+              }
+              const key = `${item.project}|${item.repository}|${item.path}`;
+              if (!candidateMap.has(key)) {
+                candidateMap.set(key, item);
+                if (candidateMap.size >= 15) break;
+              }
+            }
+          }
+
+          const collectionBase = buildAzureCollectionBaseUrl(settings);
+          const authHeader = `Basic ${Buffer.from(`${settings.username || ""}:${settings.pat || ""}`).toString("base64")}`;
+          const fetchedFiles = await Promise.all(
+            Array.from(candidateMap.values()).map(async (item) => {
+              const itemUrl = `${collectionBase}/${encodeURIComponent(item.project)}/_apis/git/repositories/${encodeURIComponent(item.repository)}/items?path=${encodeURIComponent(item.path)}&versionDescriptor.versionType=branch&versionDescriptor.version=${encodeURIComponent(item.branch || "main")}&includeContent=true&api-version=7.1`;
+              try {
+                const content = await fetchAzureFileText(
+                  itemUrl,
+                  authHeader,
+                  ignoreTls,
+                );
+                return {
+                  filePath: item.path,
+                  content,
+                  project: item.project,
+                  repository: item.repository,
+                } satisfies AiSastSourceFile;
+              } catch {
+                return null;
+              }
+            }),
+          );
+          aiSourceFiles = fetchedFiles.filter(
+            (f): f is AiSastSourceFile => Boolean(f && f.content),
+          );
+        }
+
+        try {
+          const analysis =
+            aiSourceFiles.length > 0
+              ? await runAiSastAnalysis({
+                  tenantId,
+                  scope: searchScopeRepo ? "repository" : "project",
+                  project:
+                    searchScopeProjects?.[0] ??
+                    aiSourceFiles[0]?.project ??
+                    "default",
+                  repository: searchScopeRepo ?? aiSourceFiles[0]?.repository,
+                  files: aiSourceFiles,
+                  domains: domainsToRun,
+                })
+              : null;
+
+          for (const pattern of aiPatternList) {
+            const patternIdStr = pattern._id.toString();
+            const domain = (pattern as any).promptDomain as
+              | AiSastDomain
+              | undefined;
+            const safeQuery =
+              (typeof pattern.queryPattern === "string" &&
+                pattern.queryPattern.trim()) ||
+              (typeof (pattern as any).preFilterRegex === "string" &&
+                (pattern as any).preFilterRegex.trim()) ||
+              pattern.dbId ||
+              domain ||
+              pattern.name ||
+              "ai-sast";
+
+            const matchedFindings = (analysis?.findings ?? []).filter(
+              (f) => !domain || f.domain === domain,
+            );
+
+            const mappedItems: SearchItem[] = matchedFindings.map((f) => ({
+              patternId: patternIdStr,
+              query: safeQuery,
+              azureCollection: settings.azureCollection || "",
+              fileName: f.file.split("/").pop() || f.file,
+              path: f.file,
+              project: f.project,
+              repository: f.repository,
+              branch: "main",
+              hitCount: 1,
+              hits: [
+                {
+                  charOffset: 0,
+                  length: f.snippet.length,
+                  line: f.line,
+                  column: 1,
+                  type: "code",
+                  codeSnippet: f.snippet,
+                },
+              ],
+            }));
+
+            aiOutcomes.push({
+              patternIdStr,
+              query: safeQuery,
+              category: pattern.category,
+              severity: pattern.severity,
+              slaHours: pattern.slaHours,
+              name: pattern.name,
+              results: mappedItems,
+              error: null,
+            });
+            reportSearchProgress();
+          }
+        } catch (aiErr: any) {
+          for (const pattern of aiPatternList) {
+            const patternIdStr = pattern._id.toString();
+            const domain = (pattern as any).promptDomain as
+              | AiSastDomain
+              | undefined;
+            aiOutcomes.push({
+              patternIdStr,
+              query:
+                pattern.queryPattern ||
+                (pattern as any).preFilterRegex ||
+                pattern.dbId ||
+                domain ||
+                pattern.name ||
+                "ai-sast",
+              category: pattern.category,
+              severity: pattern.severity,
+              slaHours: pattern.slaHours,
+              name: pattern.name,
+              results: null,
+              error: aiErr?.message || String(aiErr),
+            });
+            reportSearchProgress();
+          }
+        }
+      }
+
+      const fetchOutcomes: PatternFetchOutcome[] = [
+        ...searchOutcomes,
+        ...aiOutcomes,
+      ];
+
+      await Scan.collection.updateOne(
+        { _id: newScan._id },
+        {
+          $set: {
+            progress: {
+              completed: patterns.length,
+              total: patterns.length,
+              stage: "processing",
+              message: "Consolidando ocorrências e risco...",
+            },
+          },
+        },
       );
 
       // ========================================================
@@ -575,9 +1046,18 @@ export async function POST(req: NextRequest) {
 
       const resolvedUpdates: any[] = [];
       const resolvedNow = new Date();
+      const failedPatternIdSet = new Set(
+        fetchOutcomes.filter((o) => Boolean(o.error)).map((o) => o.patternIdStr),
+      );
 
       observationMap.forEach((issue, key) => {
         if (foundKeys.has(key)) return;
+        if (
+          issue.patternId &&
+          failedPatternIdSet.has(issue.patternId.toString())
+        ) {
+          return;
+        }
         // Preserva decisões do usuário — wont_fix e expired não são
         // sobrescritos pelo scan.
         if (issue.status === "resolved") return;
@@ -635,11 +1115,11 @@ export async function POST(req: NextRequest) {
       // alinhado com `detectedCandidates`.
       const insertedDetected =
         newObservations.length > 0
-          ? await Observation.insertMany(newObservations)
+          ? await insertManyBatched(Observation, newObservations)
           : [];
-      if (updates.length > 0) await Observation.bulkWrite(updates);
+      if (updates.length > 0) await bulkWriteBatched(Observation, updates);
       if (resolvedUpdates.length > 0)
-        await Observation.bulkWrite(resolvedUpdates);
+        await bulkWriteBatched(Observation, resolvedUpdates);
 
       const detectedSources: ScanEventSource[] = [];
       for (let i = 0; i < insertedDetected.length; i++) {
@@ -686,7 +1166,7 @@ export async function POST(req: NextRequest) {
       });
 
       const completedAt = new Date();
-      await SASTScan.findByIdAndUpdate(newScan._id, {
+      await Scan.findByIdAndUpdate(newScan._id, {
         $set: {
           status: "completed",
           totalOccurrences,
@@ -698,6 +1178,19 @@ export async function POST(req: NextRequest) {
           riskBand: risk.band,
         },
       });
+      await Scan.collection.updateOne(
+        { _id: newScan._id },
+        {
+          $set: {
+            progress: {
+              completed: patternResults.length,
+              total: patternResults.length,
+              stage: "completed",
+              message: "Concluído",
+            },
+          },
+        },
+      );
 
       return NextResponse.json({
         success: true,
@@ -714,14 +1207,29 @@ export async function POST(req: NextRequest) {
       });
     } catch (scanError: any) {
       console.error("Erro fatal no SAST:", scanError.message);
-      await SASTScan.findByIdAndUpdate(newScan._id, {
+      const failedAt = new Date();
+      await Scan.findByIdAndUpdate(newScan._id, {
         $set: {
           status: "failed",
-          failedPatterns: 1,
+          failedPatterns: Math.max(1, patterns.length),
           errorMessage: scanError.message,
-          completedAt: new Date(),
+          completedAt: failedAt,
+          durationMs: failedAt.getTime() - newScan.scanDate.getTime(),
         },
       });
+      await Scan.collection.updateOne(
+        { _id: newScan._id },
+        {
+          $set: {
+            progress: {
+              completed: 0,
+              total: patterns.length,
+              stage: "failed",
+              message: scanError.message,
+            },
+          },
+        },
+      );
       return NextResponse.json(
         {
           error: `Falha interna no servidor durante o SAST: ${scanError.message}`,

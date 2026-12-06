@@ -1,45 +1,107 @@
-'use client';
+"use client";
 
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
-import type { CSSProperties } from 'react';
+import { Children, isValidElement, type CSSProperties } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import rehypeSanitize from "rehype-sanitize";
+import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
+import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
+import { useResolvedTheme } from "@/hooks/useResolvedTheme";
 
-export default function MarkdownRenderer({ content }: { content: string }) {
+interface MarkdownRendererProps {
+  content: string;
+  className?: string;
+}
+
+export default function MarkdownRenderer({
+  content,
+  className = "",
+}: MarkdownRendererProps) {
+  const isDark = useResolvedTheme() === "dark";
+
   if (!content) return null;
 
+  const blockStyle: CSSProperties = {
+    margin: "1em 0",
+    borderRadius: "8px",
+    fontSize: "0.8125rem",
+    lineHeight: 1.6,
+    padding: "0.875rem 1rem",
+    border: "1px solid var(--border-default)",
+    backgroundColor: isDark ? "#0d1117" : "#f8fafc",
+  };
+
   return (
-    <div className="prose dark:prose-invert max-w-none text-sm text-black/80 dark:text-gray-200">
+    <div className={`prose max-w-none text-body ${className}`.trim()}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        rehypePlugins={[rehypeSanitize]}
         components={{
-          code({ className, children, ...props }) {
-            const match = /language-(\w+)/.exec(className || '');
+          pre({ children }) {
+            const firstChild = Children.toArray(children)[0];
+            if (isValidElement<{ className?: string; children?: React.ReactNode }>(firstChild)) {
+              const childClass = firstChild.props.className || "";
+              const match = /language-([\w-]+)/.exec(childClass);
+              const rawCode = String(firstChild.props.children ?? "").replace(
+                /\n$/,
+                "",
+              );
 
-            if (!match) {
+              if (match) {
+                return (
+                  <SyntaxHighlighter
+                    language={match[1]}
+                    style={isDark ? oneDark : oneLight}
+                    showLineNumbers
+                    customStyle={blockStyle}
+                  >
+                    {rawCode}
+                  </SyntaxHighlighter>
+                );
+              }
+
               return (
-                <code className="bg-black/30 px-1 py-0.5 rounded text-xs" {...props}>
-                  {children}
-                </code>
+                <pre className="my-4 p-4 rounded-lg overflow-x-auto bg-surface border border-default text-[13px] leading-relaxed font-mono text-heading">
+                  <code>{rawCode}</code>
+                </pre>
               );
             }
+
             return (
-              <SyntaxHighlighter
-                language={match[1]}
-                style={vscDarkPlus}
-                showLineNumbers={true}
-                customStyle={
-                  {
-                    margin: 0,
-                    borderRadius: '8px',
-                    fontSize: '0.8rem',
-                    backgroundColor: '#0d1117',
-                  } as CSSProperties
-                }
+              <pre className="my-4 p-4 rounded-lg overflow-x-auto bg-surface border border-default text-[13px] leading-relaxed font-mono text-heading">
+                {children}
+              </pre>
+            );
+          },
+          code({ className: codeClassName, children, ...props }) {
+            return (
+              <code className={codeClassName} {...props}>
+                {children}
+              </code>
+            );
+          },
+          table({ children, ...props }) {
+            return (
+              <div className="my-4 w-full overflow-x-auto rounded-lg border border-default bg-elevated">
+                <table className="!my-0" {...props}>
+                  {children}
+                </table>
+              </div>
+            );
+          },
+          a({ href, children, ...props }) {
+            const isExternal =
+              typeof href === "string" && /^https?:\/\//i.test(href);
+            return (
+              <a
+                href={href}
+                {...(isExternal
+                  ? { target: "_blank", rel: "noopener noreferrer" }
+                  : {})}
+                {...props}
               >
-                {String(children).replace(/\n$/, '')}
-              </SyntaxHighlighter>
+                {children}
+              </a>
             );
           },
         }}

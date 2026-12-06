@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { useSession } from "next-auth/react";
 import {
   Check,
   LayoutDashboard,
@@ -27,12 +28,14 @@ import { useLocalSettings } from "@/hooks/useLocalSettings";
  * aberto).
  */
 export default function DashboardProfileBar() {
+  const { data: session } = useSession();
   const { settings, update } = useLocalSettings();
-  const { profiles, favorite } = useDashboardProfiles();
+  const { profiles, loading, favorite, refresh } = useDashboardProfiles();
 
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
+  const userSub = session?.user?.sub ?? "";
   const activeId = settings.dashboardProfileId;
   const active = profiles.find((p) => p._id.toString() === activeId) ?? null;
 
@@ -60,8 +63,10 @@ export default function DashboardProfileBar() {
   };
 
   const favoriteFirst = [...profiles].sort((a, b) => {
-    const aF = a.favorites.includes(a.sub) ? 0 : 1;
-    const bF = b.favorites.includes(b.sub) ? 0 : 1;
+    const aFavs = Array.isArray(a.favorites) ? a.favorites : [];
+    const bFavs = Array.isArray(b.favorites) ? b.favorites : [];
+    const aF = userSub && aFavs.includes(userSub) ? 0 : 1;
+    const bF = userSub && bFavs.includes(userSub) ? 0 : 1;
     return aF - bF;
   });
 
@@ -72,7 +77,13 @@ export default function DashboardProfileBar() {
   return (
     <div ref={rootRef} className="relative">
       <HeaderActions
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          const next = !open;
+          setOpen(next);
+          if (next && profiles.length === 0 && !loading) {
+            void refresh();
+          }
+        }}
         tooltip={tooltip}
         color="brand"
         isActive={open}
@@ -128,12 +139,13 @@ export default function DashboardProfileBar() {
 
             {favoriteFirst.length === 0 ? (
               <li className="px-3 py-4 text-center text-[11px] text-muted italic">
-                Nenhum Layout salvo ainda.
+                {loading ? "Carregando layouts..." : "Nenhum Layout salvo ainda."}
               </li>
             ) : (
               favoriteFirst.map((p) => {
                 const isActive = p._id.toString() === activeId;
-                const isFav = p.favorites.includes(p.sub);
+                const favs = Array.isArray(p.favorites) ? p.favorites : [];
+                const isFav = Boolean(userSub && favs.includes(userSub));
                 return (
                   <li key={p._id.toString()} className="flex items-center">
                     <button

@@ -51,8 +51,18 @@ export default function Sidebar() {
     [isAdmin, canAccess],
   );
 
-  const isActive = (href: string) =>
-    pathname === href || (href !== "/" && pathname.startsWith(href));
+  const isActive = (href: string) => {
+    if (href === "/") return pathname === "/";
+    if (href === "/settings") {
+      return (
+        (pathname === "/settings" || pathname.startsWith("/settings/")) &&
+        !primaryItems.some(
+          (p) => p.href !== "/" && (pathname === p.href || pathname.startsWith(p.href + "/")),
+        )
+      );
+    }
+    return pathname === href || pathname.startsWith(href + "/");
+  };
 
   const handleUnimpersonate = async () => {
     setIsAccountOpen(false);
@@ -89,7 +99,9 @@ export default function Sidebar() {
       <Link
         key={item.href}
         href={item.href}
-        className={`flex flex-col items-center justify-center font-mono font-thin py-4 px-1 group hover:bg-elevated m-1 rounded-md text-[9px] transition-colors w-full ${
+        aria-current={active ? "page" : undefined}
+        aria-label={item.title ?? item.label}
+        className={`flex flex-col items-center justify-center font-mono font-thin py-4 px-1 group hover:bg-elevated m-1 rounded-md text-[9px] transition-colors w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand ${
           active ? "font-bold" : ""
         }`}
       >
@@ -112,7 +124,7 @@ export default function Sidebar() {
   };
 
   return (
-    <aside className="w-16 bg-page bg-gradient-to-b from-elevated dark:from-sunken via-page dark:via-page to-elevated dark:to-sunken transition-color h-screen fixed left-0 top-0 flex flex-col pt-2 z-40 items-center overflow-y-auto transition-colors">
+    <aside className="w-16 bg-page bg-linear-to-b from-elevated dark:from-sunken via-page dark:via-page to-elevated dark:to-sunken transition-color h-screen fixed left-0 top-0 flex flex-col pt-2 z-40 items-center overflow-y-auto transition-colors">
       {/* Logo */}
       <div className="flex-col px-1.5 text-brand dark:text-white font-mono align-center hover:animate-pulse cursor-pointer">
         {/* <ShieldKeyhole className="w-full h-12 text-brand dark:text-white" /> */}
@@ -125,7 +137,10 @@ export default function Sidebar() {
       <span className="divide-x-2 w-full mb-4" />
 
       {/* Menu Principal (Topo) */}
-      <nav className="flex-1 w-full space-y-1 flex flex-col items-center transition-all">
+      <nav
+        aria-label="Navegação principal"
+        className="flex-1 w-full space-y-1 flex flex-col items-center transition-all"
+      >
         {primaryItems.map(renderNavLink)}
       </nav>
 
@@ -150,7 +165,7 @@ export default function Sidebar() {
 
           {isAccountOpen && (
             <div
-              className="fixed bottom-4 left-16 z-[200] w-80 bg-elevated border border-subtle rounded-md p-1 flex flex-col gap-2 transition-colors"
+              className="fixed bottom-4 left-16 z-200 w-80 bg-elevated border border-subtle rounded-md p-1 flex flex-col gap-2 transition-colors"
               onClick={(e) => e.stopPropagation()}
             >
               <div className="flex items-center gap-2 pb-3 border-b border-subtle">

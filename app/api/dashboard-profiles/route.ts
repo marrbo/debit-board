@@ -1,5 +1,6 @@
 // app/api/dashboard-profiles/route.ts
 import { type NextRequest, NextResponse } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
 import { DashboardProfile } from "@/models/DashboardProfile";
 import { User } from "@/models/User";
 import { requireSession } from "@/lib/api-auth";
@@ -87,6 +88,8 @@ export async function GET(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
 
+  await connectToDatabase();
+
   const tenantId = toObjectId(auth.user.tenantId);
   const sub = auth.user.sub;
   const { searchParams } = new URL(req.url);
@@ -161,6 +164,8 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
+
+  await connectToDatabase();
 
   const tenantId = toObjectId(auth.user.tenantId);
   const sub = auth.user.sub;

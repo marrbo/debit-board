@@ -10,7 +10,9 @@ import { useSearchVisible, useTeam } from "@/hooks/useLocalSettings";
 import { useTeams } from "@/hooks/useTeams";
 import { useActivePage } from "@/hooks/useActivePage";
 import AIChatButton from "../ai/AIChatbutton";
+import type { AIChatFilters } from "../ai/AIChatModal";
 import HeaderActions from "./HeaderActions";
+import TenantHierarchyBreadcrumb from "../aspm/TenantHierarchyBreadcrumb";
 
 export type PageSearchConfig =
   | {
@@ -48,6 +50,12 @@ interface PageHeaderProps {
   filters?: React.ReactNode;
   /** Configuração de busca. */
   search?: PageSearchConfig;
+  /** Contexto especializado para o modal central de IA. */
+  aiContext?: string;
+  /** Filtros ativos repassados ao modal central de IA. */
+  aiFilters?: AIChatFilters;
+  /** Oculta o breadcrumb de hierarquia ASPM quando a tela não o utiliza. */
+  hideBreadcrumb?: boolean;
 }
 
 /**
@@ -69,6 +77,9 @@ export default function PageHeader({
   actions,
   filters,
   search,
+  aiContext,
+  aiFilters,
+  hideBreadcrumb = false,
 }: PageHeaderProps) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -105,6 +116,14 @@ export default function PageHeader({
     return base ? `${teamLabel} · ${base}` : teamLabel;
   }, [subtitle, navItem?.subtitle, teamLabel]);
 
+  const resolvedAiContext =
+    aiContext ??
+    (pathname.startsWith("/insights")
+      ? "insights"
+      : pathname.startsWith("/scans")
+        ? "scans"
+        : "observations");
+
   const isSearchVisible = visible;
 
   return (
@@ -135,8 +154,10 @@ export default function PageHeader({
 
         <div id="jegue" className="flex items-center gap-1 shrink-0">
           <AIChatButton
-            context="observations"
+            context={resolvedAiContext}
             title={`Assistente IA — ${effectiveTitle}`}
+            teamName={teamLabel ?? undefined}
+            filters={aiFilters}
           />
 
           {hasSearch && (
@@ -163,6 +184,9 @@ export default function PageHeader({
           {actions}
         </div>
       </div>
+
+      {/* ---------- Hierarquia ASPM (Tenant > Team > Project > Repository) ---------- */}
+      {navItem?.teamAware && !hideBreadcrumb && <TenantHierarchyBreadcrumb />}
 
       {/* ---------- Linha 2: busca + filtros ---------- */}
       {(search || filters) && (

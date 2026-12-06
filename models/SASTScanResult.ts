@@ -27,7 +27,7 @@ const SASTScanResultSchema = new Schema<ISASTScanResult>({
   tenantId: { type: mongoose.Types.ObjectId, required: true, index: true },
   patterns: [{
     patternId: { type: mongoose.Types.ObjectId, required: true },
-    query: { type: String, required: true },
+    query: { type: String, required: false, default: '' },
     category: { type: String, required: true },
     severity: { type: String, enum: ['low', 'medium', 'high', 'critical'], default: 'medium' },
     slaHours: { type: Number, default: 72 },

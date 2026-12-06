@@ -88,11 +88,6 @@ const parseInputToTags = (input: string): string[] => {
   return matches.map((m) => m.trim());
 };
 
-/**
- * Remove qualquer protocolo (`http://` / `https://`) que possa ter vazado
- * para dentro de um valor de parâmetro e quebra a montagem de URLs relativas
- * em `router.replace`. DBQL não contém URLs em campos, então é seguro.
- */
 const sanitizeUrlParam = (value: string): string =>
   value.replace(/^https?:\/\//i, "").trim();
 
@@ -117,7 +112,7 @@ const validateDBQL = (query: string): ValidationError[] => {
     const cleanToken = token.replace(/^\(+/, "").replace(/\)+$/, "");
     const lower = cleanToken.toLowerCase();
 
-    const isOperator = ["and", "or", "not"].includes(lower);
+    const isOperator = ["and", "or", "not", "!"].includes(lower);
     const isParen = /^[()]+$/.test(token);
     const isField = /^!?[a-zA-Z0-9_.]+(>=|<=|>|<|!=|:|=)/.test(cleanToken);
 
@@ -318,7 +313,7 @@ export default function DBQLAdvancedSearch({
     currentEditingQuery !== originalQueryString;
 
   // ============================================================
-  // Navegação de URL (helper para blindar protocolo)
+  // Navegação de URL
   // ============================================================
   const replaceUrlParams = (
     updates: Record<string, string | null>,
@@ -398,8 +393,6 @@ export default function DBQLAdvancedSearch({
         activeSavedQuery?.name ||
         `Temporária (${session?.user?.name} - ${dbqlContext})`;
 
-      // Sem mudanças: ainda assim força o refresh (o parent incrementa a
-      // versão sempre que `onSearch` é chamado).
       if (fullQuery === activeQueryString && currentMode === mode) {
         onSearch?.(id ? id.toString() : "");
         return;
@@ -422,21 +415,30 @@ export default function DBQLAdvancedSearch({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        if (res.ok) {
-          const saved = (await res.json()) as ISavedQuery;
-          const newId = saved._id.toString();
-          setActiveSavedQuery(saved);
-          setOriginalQueryString(saved.queryString);
-          setActiveQueryString(fullQuery);
 
-          replaceUrlParams({
-            q: newId,
-            m: currentMode === "advanced" ? "a" : "t",
-          });
-          setDBQLQueryId(pathname, newId);
-
-          onSearch?.(newId);
+        if (!res.ok) {
+          // 🔥 Não falha mais em silêncio
+          const errText = await res.text().catch(() => "");
+          console.error(
+            `[DBQL] ${method} /api/saved-query falhou (${res.status}):`,
+            errText,
+          );
+          return;
         }
+
+        const saved = (await res.json()) as ISavedQuery;
+        const newId = saved._id.toString();
+        setActiveSavedQuery(saved);
+        setOriginalQueryString(saved.queryString);
+        setActiveQueryString(fullQuery);
+
+        replaceUrlParams({
+          q: newId,
+          m: currentMode === "advanced" ? "a" : "t",
+        });
+        setDBQLQueryId(pathname, newId);
+
+        onSearch?.(newId);
       } else if (fullQuery !== originalQueryString) {
         const res = await fetch("/api/saved-query", {
           method: "PUT",
@@ -460,8 +462,6 @@ export default function DBQLAdvancedSearch({
           setDBQLQueryId(pathname, updatedId);
           if (updated.visibility === "temporary") setTempQuery(updated);
 
-          // 🔥 Aqui está o segredo do re-fetch: mesmo `q` mas conteúdo novo.
-          // O parent vai detectar via versão incrementada.
           onSearch?.(updatedId);
         }
       } else {
@@ -672,7 +672,7 @@ export default function DBQLAdvancedSearch({
   };
 
   // ============================================================
-  // IA — geração interna via RAG (streamChat local)
+  // IA
   // ============================================================
   const handleGenerateQuery = async () => {
     const naturalLanguage = aiNaturalInput.trim();
@@ -982,16 +982,16 @@ export default function DBQLAdvancedSearch({
   return (
     <div className="relative w-full flex flex-col gap-1.5">
       <div
-        className={`relative flex flex-col bg-elevated border rounded-lg px-4 py-3 shadow-sm hover:drop-shadow-lg transition-none outline-none ring-0 focus-within:ring-0 focus:outline-none gap-3 ${
+        className={`relative z-20 flex flex-col bg-elevated border rounded-lg px-4 py-3 shadow-sm hover:shadow-md transition-shadow outline-none ring-0 focus-within:ring-0 focus:outline-none gap-3 ${
           syntaxErrors.length > 0
-            ? "border-apple-red"
+            ? "border-error"
             : "border-default dark:border-strong"
         }`}
       >
         <div className="flex items-start gap-2 w-full">
           <TriangleAlert
-            className={`w-4 h-4 shrink-0 ${
-              syntaxErrors.length > 0 ? "block text-error" : "hidden"
+            className={`w-4 h-4 shrink-0 text-error ${
+              syntaxErrors.length > 0 ? "block" : "hidden"
             }`}
           />
 
@@ -1001,7 +1001,7 @@ export default function DBQLAdvancedSearch({
                 {tags.map((tag, idx) => (
                   <span
                     key={idx}
-                    className="inline-flex items-center gap-1.5 text-[13px] bg-white dark:bg-[#2C2C2E] text-heading dark:text-heading px-2 py-1 rounded-md border border-default dark:border-strong shadow-sm hover:drop-shadow-lg font-mono font-medium"
+                    className="inline-flex items-center gap-1.5 text-[13px] bg-sunken text-heading px-2 py-1 rounded-md border border-default dark:border-strong shadow-sm font-mono font-medium"
                   >
                     {tag}
                     <button
@@ -1016,14 +1016,14 @@ export default function DBQLAdvancedSearch({
               </div>
             )}
 
-            <div className="relative w-full min-h-[44px]">
+            <div className="relative w-full min-h-11">
               <DBQLRichInput
                 value={inputValue}
                 onChange={setInputValue}
                 onKeyDown={handleKeyDown}
                 placeholder={placeholder}
                 rows={2}
-                className="!bg-transparent !border-none !p-0 shadow-none py-1.5 px-0 z-10"
+                className="bg-transparent! border-none! p-0! shadow-none py-1.5 px-0 z-10"
               />
 
               <DBQLSuggestions
@@ -1045,7 +1045,7 @@ export default function DBQLAdvancedSearch({
                   type="button"
                   onClick={handleExecuteSearch}
                   disabled={syntaxErrors.length > 0}
-                  className="hover:!bg-green-500 hover:text-white text-green-500 transition-colors flex items-center gap-1 ml-1 disabled:opacity-40 disabled:hover:text-muted"
+                  className="text-success hover:bg-success! hover:text-inverse! focus-visible:outline-none! disabled:pointer-events-none disabled:opacity-40 transition-colors flex items-center gap-1 ml-1 px-2 py-1 rounded-md"
                 >
                   <PlayCircleIcon className="w-3 h-3" />
                   <span>Executar</span>
@@ -1056,7 +1056,7 @@ export default function DBQLAdvancedSearch({
               <button
                 type="button"
                 onClick={clearAll}
-                className="hover:!bg-red-500 hover:!text-white text-error-500 transition-colors flex items-center gap-1"
+                className="text-error hover:bg-error! hover:text-inverse! focus-visible:outline-none! transition-colors flex items-center gap-1 px-2 py-1 rounded-md"
               >
                 <X className="w-3 h-3" />
                 <span>Limpar</span>
@@ -1064,12 +1064,12 @@ export default function DBQLAdvancedSearch({
             )}
             {activeSavedQuery &&
               activeSavedQuery.visibility !== "temporary" && (
-                <div className="flex ml-5 items-center gap-1.5 border-l border-default px-7">
+                <div className="flex ml-5 items-center gap-1.5 border-l border-default dark:border-strong px-7">
                   <span
                     className={`w-2 h-2 rounded-full ${
                       isQueryModified
-                        ? "bg-amber-500 animate-pulse"
-                        : "bg-emerald-500"
+                        ? "bg-warning animate-pulse"
+                        : "bg-success"
                     }`}
                     title={
                       isQueryModified
@@ -1079,12 +1079,12 @@ export default function DBQLAdvancedSearch({
                   />
                   <span>
                     Consulta:{" "}
-                    <strong className="text-heading dark:text-heading">
+                    <strong className="text-heading">
                       {activeSavedQuery.name}
                     </strong>
                   </span>
                   {isQueryModified && (
-                    <span className="text-amber-500 font-semibold text-[10px]">
+                    <span className="text-warning font-semibold text-[10px]">
                       (modificada)
                     </span>
                   )}
@@ -1113,7 +1113,7 @@ export default function DBQLAdvancedSearch({
                 setIsSaveModalOpen(true);
               }}
               disabled={!currentEditingQuery || syntaxErrors.length > 0}
-              className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors disabled:opacity-40"
+              className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors hover:text-brand focus-visible:outline-none! disabled:pointer-events-none disabled:opacity-40"
             >
               <BookmarkPlus className="w-3.5 h-3.5" />
               <span>Salvar</span>
@@ -1124,12 +1124,12 @@ export default function DBQLAdvancedSearch({
                 ref={savedButtonRef}
                 type="button"
                 onClick={handleToggleSavedDropdown}
-                className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors"
+                className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors hover:text-brand focus-visible:outline-none!"
               >
                 <Bookmark className="w-3.5 h-3.5" />
                 <span>Salvas</span>
                 {realSavedQueries.length > 0 && (
-                  <span className="text-[12px] text-warning-500 px-1.5 py-0.2 rounded-full font-bold">
+                  <span className="text-[12px] text-warning px-1.5 py-0.2 rounded-full font-bold">
                     {realSavedQueries.length}
                   </span>
                 )}
@@ -1141,13 +1141,13 @@ export default function DBQLAdvancedSearch({
                 createPortal(
                   <div
                     ref={savedDropdownRef}
-                    className="fixed z-[9999] w-80 shadow-sm drop-shadow-sm bg-sunken border border-default dark:border-strong rounded-lg shadow-xl"
+                    className="fixed z-9999 w-80 bg-elevated border border-default dark:border-strong rounded-lg shadow-xl"
                     style={{
                       top: dropdownPosition.top,
                       right: dropdownPosition.right,
                     }}
                   >
-                    <div className="flex items-center justify-between px-2 py-3 border-b">
+                    <div className="flex items-center justify-between px-2 py-3 border-b border-default dark:border-strong">
                       <span className="text-[11px] font-semibold text-muted uppercase tracking-wider">
                         CONSULTAS SALVAS
                       </span>
@@ -1159,7 +1159,7 @@ export default function DBQLAdvancedSearch({
                           if (onManageQueries) onManageQueries();
                           else router.push("/settings/saved-queries");
                         }}
-                        className="text-xs text-brand dark:text-brand-300 hover:underline font-medium"
+                        className="text-xs text-brand hover:underline font-medium"
                       >
                         gerenciar
                       </button>
@@ -1174,9 +1174,9 @@ export default function DBQLAdvancedSearch({
                         <div
                           key={q._id.toString()}
                           onClick={() => handleSelectSavedQuery(q)}
-                          className={`group relative text-left px-2.5 py-2 bg-elevated border-b dark:border-b-sunken last:rounded-b-xl last:border-none text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          className={`group relative text-left px-2.5 py-2 bg-elevated border-b border-default dark:border-strong last:rounded-b-lg last:border-none text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             activeSavedQuery?._id === q._id
-                              ? "bg-sunken dark:text-brand-300 text-brand font-bold border-l-4 dark:border-l-brand-300 border-l-brand"
+                              ? "bg-sunken text-brand font-bold border-l-4 border-l-brand"
                               : "text-muted"
                           }`}
                         >
@@ -1186,7 +1186,7 @@ export default function DBQLAdvancedSearch({
                                 {VISIBILITY_ICONS[q.visibility]}
                               </span>
                               <h3
-                                className="font-semibold group-hover:underline text-body dark:text-body truncate flex-1 min-w-0"
+                                className="font-semibold group-hover:underline text-body truncate flex-1 min-w-0"
                                 title={q.name}
                               >
                                 {q.name}
@@ -1227,39 +1227,35 @@ export default function DBQLAdvancedSearch({
               }
               className="group flex items-center gap-2 px-2 py-1 rounded-md transition-colors"
             >
-              <Code2
-                className={`w-3.5 h-3.5 transition-colors ${
-                  mode === "advanced" ? "text-brand" : "text-muted"
-                }`}
-              />
-              <span
-                className={`text-[11px] font-semibold transition-colors ${
-                  mode === "advanced" ? "text-brand" : "text-muted"
-                }`}
-              >
-                Advanced
-              </span>
-              <span
+              {/* <span
                 className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
-                  mode === "advanced"
-                    ? "bg-brand"
-                    : "bg-gray-300 dark:bg-slate-600"
+                  mode === "advanced" ? "bg-brand" : "bg-border-strong"
                 }`}
               >
                 <span
-                  className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform ${
-                    mode === "advanced"
-                      ? "translate-x-[14px]"
-                      : "translate-x-[2px]"
+                  className={`inline-block h-3 w-3 transform rounded-full bg-elevated shadow transition-transform ${
+                    mode === "advanced" ? "translate-x-3.5" : "translate-x-0.5"
                   }`}
                 />
-              </span>
-              {mode === "tags" && (
-                <TagIcon className="w-3.5 h-3.5 text-muted" />
+              </span> */}
+              {mode === "advanced" ? (
+                <>
+                  <Code2
+                    className={`w-3.5 h-3.5 transition-colors ${
+                      mode === "advanced" ? "text-brand" : "text-muted"
+                    }`}
+                  />{" "}
+                  Advanced
+                </>
+              ) : (
+                <>
+                  <TagIcon className="w-3.5 h-3.5 text-muted" /> Tags
+                </>
               )}
             </button>
 
             {/* === Modal IA === */}
+            {/* Bot */}
             <button
               type="button"
               onClick={(e) => {
@@ -1269,18 +1265,19 @@ export default function DBQLAdvancedSearch({
                 setAiGeneratedQuery("");
               }}
               title="Gerar query com IA"
-              className="p-2 rounded-md transition-colors hover:text-brand"
+              className="p-2 rounded-md transition-colors hover:text-brand focus-visible:outline-none!"
             >
               <Bot className="w-4 h-4" />
             </button>
 
+            {/* HelpCircle */}
             <button
               type="button"
               onClick={(e) => {
                 e.preventDefault();
                 setIsHelpModalOpen(true);
               }}
-              className="ml-2 p-2 rounded-md transition-colors"
+              className="ml-2 p-2 rounded-md transition-colors hover:text-brand focus-visible:outline-none!"
               title="Ajuda DBQL"
             >
               <HelpCircle className="w-4 h-4" />
@@ -1296,9 +1293,9 @@ export default function DBQLAdvancedSearch({
       </div>
 
       {syntaxErrors.length > 0 && (
-        <div className="flex flex-col gap-2 text-[12px] text-error mt-1 ml-1 font-medium bg-apple-red/5 p-3 rounded-lg border border-apple-red/15">
+        <div className="flex flex-col gap-2 text-[12px] text-error mt-1 ml-1 font-medium bg-error/5 p-3 rounded-lg border border-error/20">
           <div className="flex items-center gap-1.5 font-bold text-[14px]">
-            <TriangleAlert className="w-5 h-5 shrink-0 animate-pulse text-yellow-500" />
+            <TriangleAlert className="w-5 h-5 shrink-0 animate-pulse text-warning" />
             <span>Erros detectados ({syntaxErrors.length}):</span>
           </div>
           <ol className="list-decimal pl-5 space-y-2">
@@ -1306,14 +1303,14 @@ export default function DBQLAdvancedSearch({
               <li key={idx}>
                 <div className="mb-1">{err.error}</div>
                 {err.highlightIndex !== null && err.highlightIndex >= 0 && (
-                  <div className="font-mono text-[10px] bg-white dark:bg-[#1C1C1E] px-2 py-1 rounded border border-default text-heading dark:text-heading inline-block">
+                  <div className="font-mono text-[10px] bg-sunken px-2 py-1 rounded border border-default dark:border-strong text-heading inline-block">
                     <span>
                       {currentEditingQuery.substring(
                         Math.max(0, err.highlightIndex - 10),
                         err.highlightIndex,
                       )}
                     </span>
-                    <span className="bg-apple-red/25 text-error px-1 py-0.5 rounded font-bold mx-0.5">
+                    <span className="bg-error/25 text-error px-1 py-0.5 rounded font-bold mx-0.5">
                       {currentEditingQuery.substring(
                         err.highlightIndex,
                         err.highlightIndex + err.errorLength,
@@ -1337,9 +1334,9 @@ export default function DBQLAdvancedSearch({
         <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div
             ref={saveModalRef}
-            className="bg-white dark:bg-[#1C1C1E] border border-default dark:border-strong rounded-lg p-6 w-full max-w-md shadow-2xl flex flex-col gap-4"
+            className="bg-elevated border border-default dark:border-strong rounded-lg p-6 w-full max-w-md shadow-2xl flex flex-col gap-4"
           >
-            <h3 className="text-base font-bold text-heading dark:text-heading">
+            <h3 className="text-base font-bold text-heading">
               Salvar Consulta DBQL
             </h3>
             <form onSubmit={handleSaveSubmit} className="flex flex-col gap-3">
@@ -1352,7 +1349,7 @@ export default function DBQLAdvancedSearch({
                   value={saveName}
                   onChange={(e) => setSaveName(e.target.value)}
                   placeholder="Ex: Observations Críticas de Segurança"
-                  className="px-3 py-2 bg-apple-border-light/20 dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading dark:text-heading"
+                  className="px-3 py-2 bg-sunken border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading"
                   autoFocus
                 />
               </div>
@@ -1365,7 +1362,7 @@ export default function DBQLAdvancedSearch({
                   onChange={(e) =>
                     setSaveVisibility(e.target.value as Visibility)
                   }
-                  className="px-3 py-2 bg-apple-border-light/20 dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading dark:text-heading"
+                  className="px-3 py-2 bg-sunken border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading"
                 >
                   <option value="private">Privada (Apenas você)</option>
                   <option value="shared">Compartilhada (Equipe)</option>
@@ -1376,14 +1373,14 @@ export default function DBQLAdvancedSearch({
                 <button
                   type="button"
                   onClick={() => setIsSaveModalOpen(false)}
-                  className="px-4 py-2 rounded-lg text-xs font-medium text-muted hover:bg-apple-border-light/30"
+                  className="px-4 py-2 rounded-lg text-xs font-medium text-muted hover:bg-surface transition-colors"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={!saveName.trim()}
-                  className="px-4 py-2 rounded-lg text-xs font-medium bg-brand hover:opacity-90 disabled:opacity-40"
+                  className="px-4 py-2 rounded-lg text-xs font-medium bg-brand text-brand-foreground hover:opacity-90 disabled:opacity-40 transition-opacity"
                 >
                   Salvar Consulta
                 </button>
@@ -1397,17 +1394,17 @@ export default function DBQLAdvancedSearch({
         <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div
             ref={aiModalRef}
-            className="bg-white dark:bg-[#1C1C1E] border border-default dark:border-strong rounded-lg p-6 w-full max-w-lg shadow-2xl flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
+            className="bg-elevated border border-default dark:border-strong rounded-lg p-6 w-full max-w-lg shadow-2xl flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-heading dark:text-heading flex items-center gap-2">
-                <Wand2 className="w-4 h-4 text-brand dark:text-brand-300" />
+              <h3 className="text-base font-bold text-heading flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-brand" />
                 <span>Gerar Query com IA</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setIsAiModalOpen(false)}
-                className="text-muted hover:text-heading"
+                className="text-muted hover:text-heading transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1431,7 +1428,7 @@ export default function DBQLAdvancedSearch({
                 rows={3}
                 placeholder="Ex: todas as observations críticas do projeto GEPIN que estão abertas"
                 disabled={aiGenerating}
-                className="w-full bg-apple-border-light/20 dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg p-3 text-xs outline-none focus:border-brand text-heading dark:text-heading resize-none font-mono disabled:opacity-60"
+                className="w-full bg-sunken border border-default dark:border-strong rounded-lg p-3 text-xs outline-none focus:border-brand text-heading resize-none font-mono disabled:opacity-60"
               />
             </div>
 
@@ -1439,7 +1436,7 @@ export default function DBQLAdvancedSearch({
               type="button"
               onClick={handleGenerateQuery}
               disabled={!aiNaturalInput.trim() || aiGenerating}
-              className="self-end px-4 py-2 rounded-lg text-xs font-medium bg-brand text-white hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5 transition-all"
+              className="self-end px-4 py-2 rounded-lg text-xs font-medium bg-brand text-brand-foreground hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5 transition-opacity"
             >
               {aiGenerating ? (
                 <>
@@ -1455,7 +1452,7 @@ export default function DBQLAdvancedSearch({
             </button>
 
             {aiError && (
-              <div className="flex items-start gap-2 bg-red-900/20 border border-red-700/30 rounded-lg p-3 text-red-300 text-xs">
+              <div className="flex items-start gap-2 bg-error/10 border border-error/30 rounded-lg p-3 text-error text-xs">
                 <TriangleAlert className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>{aiError}</span>
               </div>
@@ -1466,7 +1463,7 @@ export default function DBQLAdvancedSearch({
                 <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
                   Query gerada:
                 </label>
-                <div className="relative bg-apple-border-light/10 dark:bg-[#111113] border border-default dark:border-strong rounded-lg p-3 text-[12px] font-mono text-heading dark:text-heading break-words">
+                <div className="relative bg-sunken border border-default dark:border-strong rounded-lg p-3 text-[12px] font-mono text-heading wrap-break-words">
                   {aiGeneratedQuery}
                 </div>
                 <div className="flex items-center justify-end gap-2">
@@ -1496,7 +1493,7 @@ export default function DBQLAdvancedSearch({
                   <button
                     type="button"
                     onClick={handleApplyGenerated}
-                    className="px-4 py-2 rounded-lg text-xs font-medium bg-brand text-white hover:opacity-90 flex items-center gap-1.5"
+                    className="px-4 py-2 rounded-lg text-xs font-medium bg-brand text-brand-foreground hover:opacity-90 flex items-center gap-1.5 transition-opacity"
                   >
                     <Check className="w-3.5 h-3.5" />
                     Usar esta query

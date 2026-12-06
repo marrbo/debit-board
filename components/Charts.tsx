@@ -346,6 +346,14 @@ export default function Charts({
   const theme = useMemo(() => getNivoTheme(mode), [mode]);
   const isDark = mode === "dark";
 
+  // 🔥 ADICIONE ISTO: Gera uma chave única baseada no tamanho dos dados.
+  // Se os dados não mudarem, o gráfico não desmonta.
+  const chartKey = useMemo(() => {
+    if (datasets) return `line-${datasets.length}-${datasets[0]?.data?.length}`;
+    if (data) return `pie-${data.length}`;
+    return "empty";
+  }, [datasets, data]);
+
   if (datasets && datasets.length > 0) {
     if (type === "line") {
       const { series: lineData, padded } = buildLineData(
@@ -354,7 +362,6 @@ export default function Charts({
       );
       const rawLabels = labels || datasets[0]?.labels || [];
       const xLabels = padLabels(rawLabels, padded);
-      const legendRows = hideLegend ? 0 : Math.ceil(lineData.length / 3);
       const seriesLabels = lineData.map((d) => d.id);
       const seriesColors = lineData.map((d) => d.color as string);
 
@@ -367,14 +374,11 @@ export default function Charts({
       // comprimento 0. "linear" desenha a reta horizontal corretamente.
       const effectiveCurve: CurveType = padded ? "linear" : curve;
 
-      const margins = compact
-        ? { top: 10, right: 30, bottom: 30, left: 34 }
-        : {
-            top: 20,
-            right: 40,
-            bottom: hideLegend ? 55 : 30 + legendRows * 22,
-            left: 45,
-          };
+      const margins = useMemo(() => {
+        return compact
+          ? { top: 10, right: 30, bottom: 30, left: 34 }
+          : { top: 20, right: 40, bottom: hideLegend ? 55 : 30 + 22, left: 45 };
+      }, [compact, hideLegend]);
 
       const yScale =
         typeof yMax === "number"
@@ -383,6 +387,7 @@ export default function Charts({
 
       return (
         <ResponsiveLine
+          key={chartKey}
           data={lineData}
           theme={theme}
           margin={margins}

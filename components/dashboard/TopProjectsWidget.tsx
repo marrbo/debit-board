@@ -1,7 +1,7 @@
 // components/dashboard/TopProjectsWidget.tsx
 "use client";
 
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { usePathname } from "next/navigation";
 import { Maximize2 } from "lucide-react";
 import Charts from "@/components/Charts";
@@ -41,7 +41,7 @@ interface StackedDataset {
  * rotacionar nem cortar. A legenda de séries (status ou severidade) é
  * omitida do Nivo e reimplementada como pills compactas no header.
  */
-export default function TopProjectsWidget({
+function TopProjectsWidget({
   projects,
   height = 400,
   onExpand,
@@ -194,3 +194,5 @@ export default function TopProjectsWidget({
     </div>
   );
 }
+
+export default memo(TopProjectsWidget);

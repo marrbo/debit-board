@@ -1,5 +1,6 @@
 // app/api/dashboard-profiles/[id]/route.ts
 import { type NextRequest, NextResponse } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
 import { DashboardProfile } from "@/models/DashboardProfile";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
@@ -83,6 +84,8 @@ function normalizeLayout(raw: unknown): IDashboardWidgetRef[] | null {
 export async function PUT(req: NextRequest, context: RouteContext) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
+
+  await connectToDatabase();
 
   const { id } = await context.params;
   const profileId = toObjectId(id);
@@ -214,6 +217,8 @@ export async function PUT(req: NextRequest, context: RouteContext) {
 export async function DELETE(_req: NextRequest, context: RouteContext) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
+
+  await connectToDatabase();
 
   const { id } = await context.params;
   const profileId = toObjectId(id);

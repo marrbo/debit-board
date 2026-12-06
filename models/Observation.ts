@@ -5,7 +5,7 @@ import { toObjectId } from "@/lib/mongo-id";
 const ObservationSchema = new Schema<IObservation>(
   {
     tenantId: { type: Schema.Types.ObjectId, required: true, ref: "Tenant" },
-    scanId: { type: Schema.Types.ObjectId, required: true, ref: "SASTScan" },
+    scanId: { type: Schema.Types.ObjectId, required: true, ref: "Scan" },
     patternId: { type: Schema.Types.ObjectId, ref: "VulnerabilityPattern" },
     query: { type: String, required: true },
     category: { type: String, required: true },

@@ -1,7 +1,7 @@
 // hooks/useTeams.ts
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useTeam } from "@/hooks/useLocalSettings";
 import { getTeam } from "@/lib/local-settings";
 import type { TeamOption } from "@/components/TeamSelector";
@@ -10,6 +10,12 @@ export function useTeams() {
   const [, setTeamId] = useTeam();
   const [teams, setTeams] = useState<TeamOption[]>([]);
   const [loaded, setLoaded] = useState(false);
+
+  // 🔥 FIX: Usar useRef para não depender da referência da função
+  const setTeamIdRef = useRef(setTeamId);
+  useEffect(() => {
+    setTeamIdRef.current = setTeamId;
+  }, [setTeamId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -26,7 +32,9 @@ export function useTeams() {
           const others = list.filter((t) => !t.isGlobal);
           const fallback =
             others.length === 1 ? others[0]._id : global?._id || list[0]._id;
-          setTeamId(fallback);
+
+          // Usa a referência guardada
+          setTeamIdRef.current(fallback);
         }
         setLoaded(true);
       })
@@ -39,8 +47,7 @@ export function useTeams() {
     return () => {
       cancelled = true;
     };
-    // setTeamId agora é referencialmente estável → effect roda 1×
-  }, [setTeamId]);
+  }, []);
 
   return { teams, loaded };
 }
