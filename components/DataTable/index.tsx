@@ -378,7 +378,6 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       const idsToAdd = selectableItems.map((item) => toIdString(item._id));
       setSelectedIds((prev) => Array.from(new Set([...prev, ...idsToAdd])));
     }
-    setSelectAll(!selectAll);
   };
 
   // ============================================================
@@ -542,6 +541,16 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       console.error("Erro ao buscar todos os dados para exportação:", error);
       return [];
     }
+    if (sortOrder === "asc") {
+      setSortOrder("desc");
+      return;
+    }
+    if (sortOrder === "desc") {
+      setSortField(null);
+      setSortOrder(null);
+      return;
+    }
+    setSortOrder("asc");
   };
 
   // ============================================================

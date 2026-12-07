@@ -1,5 +1,5 @@
 // app/api/ai/reindex/route.ts
-import type { NextRequest} from "next/server";
+import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 import { connectToDatabase } from "@/lib/mongodb";

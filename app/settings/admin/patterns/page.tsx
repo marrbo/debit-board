@@ -383,7 +383,6 @@ function PatternsContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
     const method = editingPattern ? "PUT" : "POST";
     const url = editingPattern
       ? `/api/patterns?id=${editingPattern._id}`
@@ -435,6 +434,14 @@ function PatternsContent() {
     return null;
   }
 
+  if (!session) {
+    router.push("/login");
+    return null;
+  }
+
+  // ============================================================
+  // Render
+  // ============================================================
   return (
     <div className="w-full space-y-4">
       <PageHeader

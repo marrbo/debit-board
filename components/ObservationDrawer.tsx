@@ -62,10 +62,10 @@ export default function ObservationDrawer({
 
   const isDast = Boolean(
     scanOrigin === "zap" ||
-      scanType === "dast" ||
-      category === "DAST" ||
-      branch === "live" ||
-      (pattern as { origin?: string } | null | undefined)?.origin === "zap",
+    scanType === "dast" ||
+    category === "DAST" ||
+    branch === "live" ||
+    (pattern as { origin?: string } | null | undefined)?.origin === "zap",
   );
 
   const originLabel = isDast

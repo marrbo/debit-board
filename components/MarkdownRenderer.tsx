@@ -5,7 +5,10 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import rehypeSanitize from "rehype-sanitize";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
+import {
+  oneDark,
+  oneLight,
+} from "react-syntax-highlighter/dist/esm/styles/prism";
 import { useResolvedTheme } from "@/hooks/useResolvedTheme";
 
 interface MarkdownRendererProps {
@@ -39,7 +42,12 @@ export default function MarkdownRenderer({
         components={{
           pre({ children }) {
             const firstChild = Children.toArray(children)[0];
-            if (isValidElement<{ className?: string; children?: React.ReactNode }>(firstChild)) {
+            if (
+              isValidElement<{
+                className?: string;
+                children?: React.ReactNode;
+              }>(firstChild)
+            ) {
               const childClass = firstChild.props.className || "";
               const match = /language-([\w-]+)/.exec(childClass);
               const rawCode = String(firstChild.props.children ?? "").replace(

@@ -96,10 +96,10 @@ export default function IssueDetailPage(props: {
 
     const isDastIssue = Boolean(
       issue.scanOrigin === "zap" ||
-        issue.scanType === "dast" ||
-        issue.category === "DAST" ||
-        issue.branch === "live" ||
-        issue.patternId?.origin === "zap",
+      issue.scanType === "dast" ||
+      issue.category === "DAST" ||
+      issue.branch === "live" ||
+      issue.patternId?.origin === "zap",
     );
     if (isDastIssue) {
       return;
@@ -200,10 +200,10 @@ export default function IssueDetailPage(props: {
   const pattern = issue.patternId || null;
   const isDastIssue = Boolean(
     issue.scanOrigin === "zap" ||
-      issue.scanType === "dast" ||
-      issue.category === "DAST" ||
-      issue.branch === "live" ||
-      pattern?.origin === "zap",
+    issue.scanType === "dast" ||
+    issue.category === "DAST" ||
+    issue.branch === "live" ||
+    pattern?.origin === "zap",
   );
   const azureBaseRepoUrl = session?.user?.azureSettings?.instanceUrl
     ? buildAzureRepoWebUrl(
@@ -387,10 +387,10 @@ export default function IssueDetailPage(props: {
               issue.severity === "critical"
                 ? "bg-apple-red/10 text-error border border-apple-red/20"
                 : issue.severity === "high"
-                ? "bg-apple-orange/10 text-warning border border-apple-orange/20"
-                : issue.severity === "medium"
-                ? "bg-apple-yellow/10 text-warning border border-apple-yellow/20"
-                : "bg-brand/10 text-brand border border-brand/20"
+                  ? "bg-apple-orange/10 text-warning border border-apple-orange/20"
+                  : issue.severity === "medium"
+                    ? "bg-apple-yellow/10 text-warning border border-apple-yellow/20"
+                    : "bg-brand/10 text-brand border border-brand/20"
             }`}
           >
             {issue.severity?.toUpperCase()}
@@ -400,8 +400,8 @@ export default function IssueDetailPage(props: {
               issue.status === "open" || issue.status === "recurring"
                 ? "bg-brand/10 text-brand border border-brand/20"
                 : issue.status === "resolved"
-                ? "bg-apple-green/10 text-success border border-apple-green/20"
-                : "bg-apple-tertiary-light/10 text-muted border border-default"
+                  ? "bg-apple-green/10 text-success border border-apple-green/20"
+                  : "bg-apple-tertiary-light/10 text-muted border border-default"
             }`}
           >
             {issue.status.toUpperCase()}

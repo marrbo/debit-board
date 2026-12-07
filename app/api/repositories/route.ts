@@ -1,13 +1,13 @@
-import { type NextRequest } from 'next/server';
-import { connectToDatabase } from '@/lib/mongodb';
-import { Repository } from '@/models/Repository';
-import { Project } from '@/models/Project';
-import { SavedQuery } from '@/models/SavedQuery';
-import { handleGenericGet } from '@/lib/api-handler';
-import type { PipelineStage } from 'mongoose';
-import { Team } from '@/models/Team';
-import mongoose from 'mongoose';
-import { requireSession, getAuthTenantObjectId } from '@/lib/api-auth';
+import { type NextRequest } from "next/server";
+import { connectToDatabase } from "@/lib/mongodb";
+import { Repository } from "@/models/Repository";
+import { Project } from "@/models/Project";
+import { SavedQuery } from "@/models/SavedQuery";
+import { handleGenericGet } from "@/lib/api-handler";
+import type { PipelineStage } from "mongoose";
+import { Team } from "@/models/Team";
+import mongoose from "mongoose";
+import { requireSession, getAuthTenantObjectId } from "@/lib/api-auth";
 
 /**
  * Lista recursos do endpoint /api/repositories.
@@ -25,32 +25,37 @@ import { requireSession, getAuthTenantObjectId } from '@/lib/api-auth';
 export async function GET(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
-  const tenantId = getAuthTenantObjectId(auth, req.headers.get('x-tenant-id'));
+  const tenantId = getAuthTenantObjectId(auth, req.headers.get("x-tenant-id"));
 
   await connectToDatabase();
   const { searchParams } = new URL(req.url);
 
   // 1. Identificação da Query (ID Salvo ou String na URL)
-  const dbqlId = searchParams.get('q'); // ou 'dbqlId' dependendo da sua convenção
-  const searchQueryRaw = searchParams.get('search') || '';
-  const isAll = searchParams.get('all') === 'true';
+  const dbqlId = searchParams.get("q"); // ou 'dbqlId' dependendo da sua convenção
+  const searchQueryRaw = searchParams.get("search") || "";
+  const isAll = searchParams.get("all") === "true";
 
   const additionalMatch: Record<string, unknown> = {};
-  const projectId = searchParams.get('projectId');
+  const projectId = searchParams.get("projectId");
 
-  const teamId = searchParams.get('teamId');
-  if (teamId && teamId !== 'all' && mongoose.Types.ObjectId.isValid(teamId)) {
+  const teamId = searchParams.get("teamId");
+  if (teamId && teamId !== "all" && mongoose.Types.ObjectId.isValid(teamId)) {
     const teamObjectId = new mongoose.Types.ObjectId(teamId);
-    const team = await Team.findOne({ _id: teamObjectId, ...(tenantId ? { tenantId } : {}) }).lean();
+    const team = await Team.findOne({
+      _id: teamObjectId,
+      ...(tenantId ? { tenantId } : {}),
+    }).lean();
     if (team && !team.isGlobal) {
       const teamProjects = await Project.find({
         ...(tenantId ? { tenantId } : {}),
         $or: [
           { teamId: teamObjectId },
-          ...(team.projectIds?.length ? [{ _id: { $in: team.projectIds } }] : []),
+          ...(team.projectIds?.length
+            ? [{ _id: { $in: team.projectIds } }]
+            : []),
         ],
       })
-        .select('_id')
+        .select("_id")
         .lean();
       additionalMatch.projectId = {
         $in: teamProjects.map((p) => p._id.toString()),
@@ -67,18 +72,18 @@ export async function GET(req: NextRequest) {
         finalSearchQuery = savedQuery.queryString;
       }
     } catch (error) {
-      console.error('Erro ao buscar SavedQuery:', error);
+      console.error("Erro ao buscar SavedQuery:", error);
     }
   }
 
   // 2. Filtros de Match Básico (ex: projectId)
-  if (projectId && projectId !== 'all') {
+  if (projectId && projectId !== "all") {
     additionalMatch.projectId = projectId;
   }
 
   // 3. Tratamento Especial para Projeto (Join)
-  // Como o handleGenericGet aplica o $match no início, e o campo 'project' no 
-  // modelo Repository é apenas o ID, precisamos extrair a busca por "nome" 
+  // Como o handleGenericGet aplica o $match no início, e o campo 'project' no
+  // modelo Repository é apenas o ID, precisamos extrair a busca por "nome"
   // para aplicá-la DEPOIS do $lookup.
   let projectNameFilter: string | null = null;
   const projectMatch = finalSearchQuery.match(/\bproject:\s*([^\s]+)/);
@@ -91,40 +96,45 @@ export async function GET(req: NextRequest) {
     {
       $addFields: {
         projectObjectId: {
-          $convert: { input: '$projectId', to: 'objectId', onError: null, onNull: null },
+          $convert: {
+            input: "$projectId",
+            to: "objectId",
+            onError: null,
+            onNull: null,
+          },
         },
       },
     },
     {
       $lookup: {
-        from: 'projects',
-        localField: 'projectObjectId',
-        foreignField: '_id',
-        as: 'projectInfo',
+        from: "projects",
+        localField: "projectObjectId",
+        foreignField: "_id",
+        as: "projectInfo",
       },
     },
-    { $unwind: { path: '$projectInfo', preserveNullAndEmptyArrays: true } },
+    { $unwind: { path: "$projectInfo", preserveNullAndEmptyArrays: true } },
     {
       $lookup: {
-        from: 'teams',
-        localField: 'projectInfo.teamId',
-        foreignField: '_id',
-        as: 'teamInfo',
+        from: "teams",
+        localField: "projectInfo.teamId",
+        foreignField: "_id",
+        as: "teamInfo",
       },
     },
-    { $unwind: { path: '$teamInfo', preserveNullAndEmptyArrays: true } },
+    { $unwind: { path: "$teamInfo", preserveNullAndEmptyArrays: true } },
     // 🔥 Cria o campo "project" para que o $sort consiga usar "project.name"
     {
       $addFields: {
-        scanTargetBaseUrl: { $ifNull: ['$scanTargetBaseUrl', '$dastUrl'] },
+        scanTargetBaseUrl: { $ifNull: ["$scanTargetBaseUrl", "$dastUrl"] },
         project: {
-          _id: '$projectInfo._id',
-          name: '$projectInfo.name',
-          teamId: '$projectInfo.teamId',
+          _id: "$projectInfo._id",
+          name: "$projectInfo.name",
+          teamId: "$projectInfo.teamId",
         },
         team: {
-          _id: '$teamInfo._id',
-          name: '$teamInfo.name',
+          _id: "$teamInfo._id",
+          name: "$teamInfo.name",
         },
       },
     },
@@ -132,15 +142,15 @@ export async function GET(req: NextRequest) {
 
   // Se houver busca por nome de projeto, injetamos o match após o lookup
   if (projectNameFilter) {
-    const escaped = projectNameFilter.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const regexPattern = projectNameFilter.includes('*')
-      ? escaped.replace(/\*/g, '.*')
-      : '^' + escaped + '$';
+    const escaped = projectNameFilter.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const regexPattern = projectNameFilter.includes("*")
+      ? escaped.replace(/\*/g, ".*")
+      : "^" + escaped + "$";
 
     customPipeline.push({
       $match: {
-        'projectInfo.name': { $regex: regexPattern, $options: 'i' },
-        'project.name': { $regex: regexPattern, $options: 'i' },
+        "projectInfo.name": { $regex: regexPattern, $options: "i" },
+        "project.name": { $regex: regexPattern, $options: "i" },
       },
     });
   }
@@ -148,7 +158,7 @@ export async function GET(req: NextRequest) {
   // 5. Execução via Handler Genérico
   return handleGenericGet(req, {
     model: Repository,
-    defaultSort: 'createdAt',
+    defaultSort: "createdAt",
     additionalMatch,
     overrideSearchQuery: finalSearchQuery,
     customPipeline,
@@ -164,13 +174,13 @@ export async function GET(req: NextRequest) {
       createdAt: 1,
       tenantId: 1,
       project: {
-        _id: '$projectInfo._id',
-        name: '$projectInfo.name',
-        teamId: '$projectInfo.teamId',
+        _id: "$projectInfo._id",
+        name: "$projectInfo.name",
+        teamId: "$projectInfo.teamId",
       },
       team: {
-        _id: '$teamInfo._id',
-        name: '$teamInfo.name',
+        _id: "$teamInfo._id",
+        name: "$teamInfo.name",
       },
     },
   });

@@ -42,8 +42,9 @@ function RepositoriesContent() {
   const [refreshKey, setRefreshKey] = useState(0);
 
   const [syncing, setSyncing] = useState(false);
-  const [editingRepo, setEditingRepo] =
-    useState<RepositoryDastTarget | null>(null);
+  const [editingRepo, setEditingRepo] = useState<RepositoryDastTarget | null>(
+    null,
+  );
   const [runningDastRepoId, setRunningDastRepoId] = useState<string | null>(
     null,
   );

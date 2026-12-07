@@ -939,8 +939,8 @@ export async function POST(req: NextRequest) {
             error: outcome.error,
           });
           failedPatterns++;
-          continue;
         }
+      }
 
         const results = outcome.results;
 

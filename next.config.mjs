@@ -1,4 +1,5 @@
 import { withSentryConfig } from "@sentry/nextjs/config";
+import { withSentryConfig } from "@sentry/nextjs/config";
 import { codecovWebpackPlugin } from "@codecov/webpack-plugin";
 import { createRequire } from "module";
 import path from "path";
@@ -12,15 +13,22 @@ const __dirname = path.dirname(__filename);
 
 const isCI = Boolean(process.env.CI);
 const hasCodecov = Boolean(process.env.CODECOV_TOKEN);
+const isCI = Boolean(process.env.CI);
+const hasCodecov = Boolean(process.env.CODECOV_TOKEN);
 
 function sanitizeDeploymentId(value) {
+  if (!value) return "default-deployment";
   if (!value) return "default-deployment";
   return value
     .replace(/[^a-zA-Z0-9_-]/g, "-")
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "");
+    .replace(/[^a-zA-Z0-9_-]/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
 }
 
+const deploymentId = sanitizeDeploymentId(`v${pkg.version || "0.0.0"}`);
 const deploymentId = sanitizeDeploymentId(`v${pkg.version || "0.0.0"}`);
 
 /** @type {import('next').NextConfig} */
@@ -76,6 +84,8 @@ const nextConfig = {
     remotePatterns: [
       { protocol: "https", hostname: "ui-avatars.com" },
       { protocol: "https", hostname: "dev.azure.com" },
+      { protocol: "https", hostname: "ui-avatars.com" },
+      { protocol: "https", hostname: "dev.azure.com" },
     ],
   },
 
@@ -85,6 +95,7 @@ const nextConfig = {
     }
 
     if (!dev && config.cache) {
+      config.cache = Object.freeze({ type: "memory" });
       config.cache = Object.freeze({ type: "memory" });
     }
 

@@ -8,7 +8,10 @@ import { writeThemeCookie } from "@/lib/theme-cookie";
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 const subscribeMedia = (cb: () => void) => {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+  if (
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function"
+  ) {
     return () => {};
   }
   const mq = window.matchMedia(MEDIA_QUERY);

@@ -42,7 +42,9 @@ function decodeJwtPayloadUnsafe(jwt?: string): Record<string, unknown> | null {
   try {
     const json = Buffer.from(parts[1], "base64url").toString("utf8");
     const parsed = JSON.parse(json);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
+    return parsed && typeof parsed === "object"
+      ? (parsed as Record<string, unknown>)
+      : null;
   } catch {
     return null;
   }
@@ -78,7 +80,8 @@ function extractKeycloakOrgCandidates(
         } else if (item && typeof item === "object") {
           const rec = item as Record<string, unknown>;
           for (const key of ["id", "name", "alias", "slug"]) {
-            if (typeof rec[key] === "string") candidates.push(rec[key] as string);
+            if (typeof rec[key] === "string")
+              candidates.push(rec[key] as string);
           }
         }
       }
@@ -88,14 +91,17 @@ function extractKeycloakOrgCandidates(
         if (val && typeof val === "object") {
           const rec = val as Record<string, unknown>;
           for (const key of ["id", "name", "alias", "slug"]) {
-            if (typeof rec[key] === "string") candidates.push(rec[key] as string);
+            if (typeof rec[key] === "string")
+              candidates.push(rec[key] as string);
           }
         }
       }
     }
   }
 
-  const unique = Array.from(new Set(candidates.map((c) => c.trim()).filter(Boolean)));
+  const unique = Array.from(
+    new Set(candidates.map((c) => c.trim()).filter(Boolean)),
+  );
   return {
     primaryOrg: unique[0] ?? null,
     candidates: unique,
@@ -203,7 +209,10 @@ export const authOptions: NextAuthOptions = {
         }
       }
 
-      if ((user || account?.provider === "keycloak") && (!token.tenantId || !token.azureSettings)) {
+      if (
+        (user || account?.provider === "keycloak") &&
+        (!token.tenantId || !token.azureSettings)
+      ) {
         await connectToDatabase();
         const tenant = await resolveTenantFallback({
           tenantId: token.tenantId ? String(token.tenantId) : null,

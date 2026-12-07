@@ -60,6 +60,7 @@ services:
   debitboard-mongo-db:
     image: mongo:8.0
     container_name: debitboard-mongo-db
+    container_name: debitboard-mongo-db
     restart: unless-stopped
     command:
       - "--replSet"
@@ -72,6 +73,7 @@ services:
     ports:
       - "27017:27017"
     environment:
+      MONGO_INITDB_DATABASE: debit-board
       MONGO_INITDB_DATABASE: debit-board
     volumes:
       - mongo_data:/data/db
@@ -226,11 +228,17 @@ services:
   # ============================================================
   # Postgres para Keycloak
   # ============================================================
+  # ============================================================
+  # Postgres para Keycloak
+  # ============================================================
   debitboard-keycloak-db:
     image: postgres:16
     container_name: debitboard-keycloak-db
     restart: unless-stopped
     environment:
+      POSTGRES_DB: ${KEYCLOAK_DB_NAME:-keycloak}
+      POSTGRES_USER: ${KEYCLOAK_DB_USER:-keycloak}
+      POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak}
       POSTGRES_DB: ${KEYCLOAK_DB_NAME:-keycloak}
       POSTGRES_USER: ${KEYCLOAK_DB_USER:-keycloak}
       POSTGRES_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-keycloak}
@@ -258,6 +266,9 @@ services:
     networks:
       - debitboard-network
 
+  # ============================================================
+  # Keycloak — import de realm + tema Keycloakify
+  # ============================================================
   # ============================================================
   # Keycloak — import de realm + tema Keycloakify
   # ============================================================
@@ -465,3 +476,4 @@ volumes:
 networks:
   debitboard-network:
     driver: bridge
+

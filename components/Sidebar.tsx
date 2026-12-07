@@ -57,7 +57,9 @@ export default function Sidebar() {
       return (
         (pathname === "/settings" || pathname.startsWith("/settings/")) &&
         !primaryItems.some(
-          (p) => p.href !== "/" && (pathname === p.href || pathname.startsWith(p.href + "/")),
+          (p) =>
+            p.href !== "/" &&
+            (pathname === p.href || pathname.startsWith(p.href + "/")),
         )
       );
     }
