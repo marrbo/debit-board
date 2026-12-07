@@ -94,8 +94,6 @@ function DashboardContent() {
   const { data: session, status } = useSession();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const [teamId] = useTeam();
-  const { teams, loaded: teamsLoaded } = useTeams();
 
   const [teamId, setTeamId] = useTeam();
   const { teams, loaded: teamsLoaded } = useTeams();

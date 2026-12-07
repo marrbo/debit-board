@@ -2,8 +2,7 @@ import { withSentryConfig } from "@sentry/nextjs/config";
 import { codecovWebpackPlugin } from "@codecov/webpack-plugin";
 import path from "path";
 import { fileURLToPath } from "url";
-
-const pkg = require("./package.json");
+import pkg from "./package.json" with { type: "json" };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,7 +11,6 @@ const isCI = Boolean(process.env.CI);
 const hasCodecov = Boolean(process.env.CODECOV_TOKEN);
 
 function sanitizeDeploymentId(value) {
-  if (!value) return "default-deployment";
   if (!value) return "default-deployment";
   return value
     .replace(/[^a-zA-Z0-9_-]/g, "-")

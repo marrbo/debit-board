@@ -62,7 +62,6 @@ npm install -D @vitest/coverage-v8
 ```
 
 ### Backup dos volumes
-<<<<<<< HEAD
 
 ```shell
 docker run --rm -v debitboard_mongo_data:/data -v $(pwd):/backup alpine tar czf /backup/mongo-data.tgz -C /data .
@@ -86,8 +85,3 @@ docker run --rm \
 ## Observação:
 
 Uma observação de arquitetura futura, para registrar: quando o import do SonarQube existir, precisará de uma tabela de mapeamento SonarQubeRule → VulnerabilityPattern para não recriar patterns a cada import. Isso é um módulo separado (ex.: SonarQubeRuleMapping) — não é escopo desta rodada, mas o origin no modelo já prepara o terreno.
-=======
-```shell
-docker run --rm -v debitboard_mongo_data:/data -v $(pwd):/backup alpine tar czf /backup/mongo-data.tgz -C /data .
-```
->>>>>>> origin/main

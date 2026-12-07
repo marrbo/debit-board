@@ -55,7 +55,6 @@ export type IObservation = Document & {
   branch: string;
   hitCount: number;
   severity: ObservationSeverity;
-  severity: ObservationSeverity;
   slaHours: number;
 
   /**

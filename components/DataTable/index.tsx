@@ -269,7 +269,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
     defaultSort.order,
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectAll, setSelectAll] = useState(false);
+  const [_, setSelectAll] = useState(false);
   const theadRef = useRef<HTMLTableSectionElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
   const isClientFiltering = Boolean(!localData && endpoint && filterValue);

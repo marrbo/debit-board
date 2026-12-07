@@ -84,7 +84,8 @@ const AI_DOMAIN_SEARCH_TERMS: Record<AiSastDomain, string> = {
   injection_access: "eval OR exec OR query OR select",
   auth_access_control: "jwt OR auth OR role OR session",
   crypto_secrets_fips: "secret OR password OR apiKey OR md5",
-  ssrf_deserialization_xss: "fetch OR axios OR innerHTML OR dangerouslySetInnerHTML",
+  ssrf_deserialization_xss:
+    "fetch OR axios OR innerHTML OR dangerouslySetInnerHTML",
   supply_chain_iac_cves: "FROM OR dependency OR dependencies OR version",
 };
 
@@ -542,7 +543,8 @@ export async function POST(req: NextRequest) {
         existingObsQuery.project = { $in: scope.teamProjectNames };
       }
 
-      const existingObservations = await Observation.find(existingObsQuery).lean();
+      const existingObservations =
+        await Observation.find(existingObsQuery).lean();
 
       const observationMap = new Map<string, any>();
       // Duplicatas pré-existentes — resolvidas em bloco no fim do scan.
@@ -663,22 +665,20 @@ export async function POST(req: NextRequest) {
                 return { ...base, results: null, error: response.error };
               }
 
-              const filtered = response.results.filter(
-                (item: SearchItem) => {
-                  if (!["main", "master"].includes(item.branch)) return false;
-                  if (isExcludedPath(item.path)) return false;
-                  if (
-                    searchScopeProjects &&
-                    !searchScopeProjects.includes(item.project)
-                  ) {
-                    return false;
-                  }
-                  if (searchScopeRepo && item.repository !== searchScopeRepo) {
-                    return false;
-                  }
-                  return true;
-                },
-              );
+              const filtered = response.results.filter((item: SearchItem) => {
+                if (!["main", "master"].includes(item.branch)) return false;
+                if (isExcludedPath(item.path)) return false;
+                if (
+                  searchScopeProjects &&
+                  !searchScopeProjects.includes(item.project)
+                ) {
+                  return false;
+                }
+                if (searchScopeRepo && item.repository !== searchScopeRepo) {
+                  return false;
+                }
+                return true;
+              });
 
               return { ...base, results: filtered, error: null };
             } catch (err: any) {
@@ -779,8 +779,8 @@ export async function POST(req: NextRequest) {
               }
             }),
           );
-          aiSourceFiles = fetchedFiles.filter(
-            (f): f is AiSastSourceFile => Boolean(f && f.content),
+          aiSourceFiles = fetchedFiles.filter((f): f is AiSastSourceFile =>
+            Boolean(f && f.content),
           );
         }
 
@@ -939,8 +939,8 @@ export async function POST(req: NextRequest) {
             error: outcome.error,
           });
           failedPatterns++;
+          continue;
         }
-      }
 
         const results = outcome.results;
 
@@ -1047,7 +1047,9 @@ export async function POST(req: NextRequest) {
       const resolvedUpdates: any[] = [];
       const resolvedNow = new Date();
       const failedPatternIdSet = new Set(
-        fetchOutcomes.filter((o) => Boolean(o.error)).map((o) => o.patternIdStr),
+        fetchOutcomes
+          .filter((o) => Boolean(o.error))
+          .map((o) => o.patternIdStr),
       );
 
       observationMap.forEach((issue, key) => {

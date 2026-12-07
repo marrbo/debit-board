@@ -1,9 +1,6 @@
 import mongoose, { Schema, type Model } from "mongoose";
 import type { IObservation } from "@/types/IObservation";
 import { toObjectId } from "@/lib/mongo-id";
-import mongoose, { Schema, type Model } from "mongoose";
-import type { IObservation } from "@/types/IObservation";
-import { toObjectId } from "@/lib/mongo-id";
 
 const ObservationSchema = new Schema<IObservation>(
   {
