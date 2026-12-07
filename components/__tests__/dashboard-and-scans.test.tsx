@@ -1,5 +1,8 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
+import type { ClientRequest, IncomingMessage, RequestOptions } from "node:http";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +12,47 @@ import { Repository } from "@/models/Repository";
 import { ZapClient, resolveZapConfig } from "@/lib/dast/zap-client";
 import { executeDastScanById } from "@/lib/dast/run-dast-job";
 import { streamChat } from "@/lib/ollama";
+
+function bridgeZapHttpToFetch(baseUrl: string): void {
+  vi.spyOn(http, "request").mockImplementation(((
+    options: RequestOptions | URL | string,
+    callback?: (response: IncomingMessage) => void,
+  ) => {
+    const request = new EventEmitter();
+    Object.assign(request, {
+      setTimeout: vi.fn(),
+      destroy: (error?: Error) => {
+        if (error) request.emit("error", error);
+        return request;
+      },
+      end: () => {
+        const requestPath =
+          typeof options === "string"
+            ? options
+            : options instanceof URL
+              ? `${options.pathname}${options.search}`
+              : (options.path ?? "/");
+        void global
+          .fetch(new URL(requestPath, baseUrl))
+          .then(async (fetchResponse) => {
+            const response = new EventEmitter();
+            Object.assign(response, {
+              statusCode: fetchResponse.status,
+              statusMessage: fetchResponse.statusText,
+              setEncoding: vi.fn(),
+            });
+            callback?.(response as IncomingMessage);
+            const body = await fetchResponse.text();
+            if (body) response.emit("data", body);
+            response.emit("end");
+          })
+          .catch((error: unknown) => request.emit("error", error));
+        return request;
+      },
+    });
+    return request as unknown as ClientRequest;
+  }) as typeof http.request);
+}
 
 const mockPush = vi.fn();
 const mockReplace = vi.fn();
@@ -92,6 +136,7 @@ describe("DAST ZAP config & runner (porta 8090 e atomic claim)", () => {
   const originalFetch = global.fetch;
 
   afterEach(() => {
+    vi.restoreAllMocks();
     if (prevZapUrl === undefined) delete process.env.ZAP_URL;
     else process.env.ZAP_URL = prevZapUrl;
     if (prevContainer === undefined) delete process.env.RUNNING_IN_CONTAINER;
@@ -107,11 +152,9 @@ describe("DAST ZAP config & runner (porta 8090 e atomic claim)", () => {
 
   it("marca o scan como failed com errorMessage quando o ZAP está inacessível", async () => {
     process.env.ZAP_URL = "http://debitboard-zap:8090";
-    global.fetch = vi
-      .fn()
-      .mockRejectedValue(
-        new Error("connect ECONNREFUSED 127.0.0.1:8090"),
-      ) as unknown as typeof fetch;
+    vi.spyOn(ZapClient.prototype, "runFullScan").mockRejectedValue(
+      new Error("OWASP ZAP indisponível (simulado)"),
+    );
 
     const updateOne = vi.fn().mockResolvedValue({ modifiedCount: 1 });
     const fakeDb = {
@@ -204,8 +247,9 @@ describe("DAST ZAP config & runner (porta 8090 e atomic claim)", () => {
     });
 
     global.fetch = fetchMock as unknown as typeof fetch;
+    bridgeZapHttpToFetch("http://debitboard-zap:8090");
 
-    const client = new ZapClient("http://localhost:8090", "secret-key");
+    const client = new ZapClient("http://debitboard-zap:8090", "secret-key");
     const progressLog: Array<{ pct: number; message: string }> = [];
     const alerts = await client.runFullScan(
       "http://192.168.31.22:3000/api",
@@ -283,11 +327,11 @@ describe("DASTScanDrawer (exibição completa do erro e repositório associado)"
       />,
     );
 
-    expect(await screen.findByText("Motivo da falha")).toBeInTheDocument();
-    expect(screen.getByText(fullError)).toBeInTheDocument();
+    expect(await screen.findByText("Motivo da falha")).toBeTruthy();
+    expect(screen.getByText(fullError)).toBeTruthy();
     expect(
       screen.getByText("GDSAT / GDSAT_ADM_TRIB / dscre-webforms"),
-    ).toBeInTheDocument();
+    ).toBeTruthy();
     const rerunBtn = screen.getByRole("button", { name: /Re-executar/i });
     expect(rerunBtn).toBeEnabled();
 
@@ -302,7 +346,7 @@ describe("DASTScanDrawer (exibição completa do erro e repositório associado)"
       />,
     );
 
-    expect(await screen.findByText(/Spider: 35%/)).toBeInTheDocument();
+    expect(await screen.findByText(/Spider: 35%/)).toBeTruthy();
     expect(screen.getByRole("button", { name: /Re-executar/i })).toBeDisabled();
   });
 });
@@ -356,11 +400,9 @@ describe("DashboardProfileBar & useDashboardProfiles", () => {
     const trigger = await screen.findByRole("button");
     await user.click(trigger);
 
-    expect(await screen.findByText("Visão Executiva")).toBeInTheDocument();
-    expect(screen.getByText("Painel TV NOC")).toBeInTheDocument();
-    expect(
-      screen.queryByText("Nenhum Layout salvo ainda."),
-    ).not.toBeInTheDocument();
+    expect(await screen.findByText("Visão Executiva")).toBeTruthy();
+    expect(screen.getByText("Painel TV NOC")).toBeTruthy();
+    expect(screen.queryByText("Nenhum Layout salvo ainda.")).not.toBeTruthy();
   });
 });
 
@@ -551,28 +593,26 @@ describe("ScansPage unificada (SAST, DAST e Azure Code Search)", () => {
     expect(
       (await screen.findAllByText("SCAN-20261201-AAAAAA")).length,
     ).toBeGreaterThan(0);
-    expect(screen.getByText(/Executando · 50%/)).toBeInTheDocument();
-    expect(screen.getByText("Buscando 5/10 patterns...")).toBeInTheDocument();
-    expect(
-      screen.getByText("Timeout ao conectar ao OWASP ZAP"),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/Executando · 50%/)).toBeTruthy();
+    expect(screen.getByText("Buscando 5/10 patterns...")).toBeTruthy();
+    expect(screen.getByText("Timeout ao conectar ao OWASP ZAP")).toBeTruthy();
     expect(
       screen.getByText(/Registros DAST legados sem Projeto\/Repositório real/i),
-    ).toBeInTheDocument();
+    ).toBeTruthy();
 
     // Abre o modal unificado de Novo Scan e escolhe DAST
     await user.click(screen.getByLabelText("Novo Scan"));
     const dialog = screen.getByRole("dialog", {
       name: "Novo Scan de Segurança",
     });
-    expect(dialog).toBeInTheDocument();
+    expect(dialog).toBeTruthy();
 
     await user.click(within(dialog).getByRole("button", { name: /DAST/i }));
 
     // Não existe seleção de Angular/HTML/API
-    expect(within(dialog).queryByText("Angular / SPA")).not.toBeInTheDocument();
-    expect(within(dialog).queryByText("HTML / SSR")).not.toBeInTheDocument();
-    expect(within(dialog).queryByText("API / REST")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("Angular / SPA")).not.toBeTruthy();
+    expect(within(dialog).queryByText("HTML / SSR")).not.toBeTruthy();
+    expect(within(dialog).queryByText("API / REST")).not.toBeTruthy();
 
     await user.type(
       within(dialog).getByLabelText("URL Alvo"),
@@ -583,11 +623,13 @@ describe("ScansPage unificada (SAST, DAST e Azure Code Search)", () => {
     const startBtn = within(dialog).getByRole("button", {
       name: /Iniciar Scan DAST/i,
     });
-    expect(startBtn).toBeDisabled();
+    expect((startBtn as HTMLButtonElement).disabled).toBe(true);
 
     // Seleciona Time > Projeto > Repositório
     const teamSelect = within(dialog).getByRole("combobox", { name: "Time" });
-    await waitFor(() => expect(teamSelect).toBeEnabled());
+    await waitFor(() =>
+      expect((teamSelect as HTMLSelectElement).disabled).toBe(false),
+    );
     await user.selectOptions(teamSelect, "team-1");
     await user.selectOptions(
       within(dialog).getByRole("combobox", { name: "Projeto" }),
@@ -601,7 +643,7 @@ describe("ScansPage unificada (SAST, DAST e Azure Code Search)", () => {
     await user.click(
       within(dialog).getByLabelText(/Ignorar erros de certificado/i),
     );
-    expect(startBtn).toBeEnabled();
+    expect((startBtn as HTMLButtonElement).disabled).toBe(false);
     await user.click(startBtn);
 
     await waitFor(() => {
@@ -624,9 +666,7 @@ describe("ScansPage unificada (SAST, DAST e Azure Code Search)", () => {
     expect(
       (await screen.findAllByText("SCAN-20261202-CCCCCC")).length,
     ).toBeGreaterThan(0);
-    expect(
-      screen.getByText("GDSAT_ADM_TRIB / dscre-webforms"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("GDSAT_ADM_TRIB / dscre-webforms")).toBeTruthy();
 
     // Testa limpeza de registros legados inconsistentes via botão do banner
     await user.click(
@@ -739,12 +779,10 @@ describe("ObservationDrawer & RepositoryDastModal (fluxo DAST)", () => {
       />,
     );
 
-    expect(screen.getByText("OWASP ZAP (DAST)")).toBeInTheDocument();
-    expect(
-      screen.queryByText(/Azure DevOps Search Code/i),
-    ).not.toBeInTheDocument();
-    expect(screen.getByText("Evidência OWASP ZAP")).toBeInTheDocument();
-    expect(screen.getByText(/X-Frame-Options: SAMEORIGIN/)).toBeInTheDocument();
+    expect(screen.getByText("OWASP ZAP (DAST)")).toBeTruthy();
+    expect(screen.queryByText(/Azure DevOps Search Code/i)).not.toBeTruthy();
+    expect(screen.getByText("Evidência OWASP ZAP")).toBeTruthy();
+    expect(screen.getByText(/X-Frame-Options: SAMEORIGIN/)).toBeTruthy();
 
     const repoLink = screen.getByRole("link", { name: /Acessar repositório/i });
     expect(repoLink).toHaveAttribute(
@@ -753,7 +791,7 @@ describe("ObservationDrawer & RepositoryDastModal (fluxo DAST)", () => {
     );
     expect(
       screen.queryByRole("link", { name: /Ver no Azure DevOps/i }),
-    ).not.toBeInTheDocument();
+    ).not.toBeTruthy();
   });
 
   it("RepositoryDastModal salva URL via PATCH e envia targetUrl/ignoreSsl ao iniciar DAST", async () => {
@@ -853,6 +891,7 @@ describe("ObservationDrawer & RepositoryDastModal (fluxo DAST)", () => {
       }
       return new Response("Not Found", { status: 404 });
     }) as unknown as typeof fetch;
+    bridgeZapHttpToFetch("http://debitboard-zap:8090");
 
     const fakeDb = {
       collection: (name: string) => {
@@ -880,27 +919,32 @@ describe("ObservationDrawer & RepositoryDastModal (fluxo DAST)", () => {
             }),
           };
         }
+        if (name === "connectorconfigs") {
+          return { findOne: vi.fn().mockResolvedValue(null) };
+        }
         if (name === "observations") {
           return {
             find: () => ({
-              toArray: vi.fn().mockResolvedValue([
-                {
-                  _id: "obs-open-1",
-                  patternId: "pat-1",
-                  query: "Missing X-Frame-Options",
-                  filePath: "/Login",
-                  status: "open",
-                  recurrenceCount: 0,
-                },
-                {
-                  _id: "obs-wontfix-1",
-                  patternId: "pat-2",
-                  query: "Server Header",
-                  filePath: "/",
-                  status: "wont_fix",
-                  recurrenceCount: 0,
-                },
-              ]),
+              project: () => ({
+                toArray: vi.fn().mockResolvedValue([
+                  {
+                    _id: "obs-open-1",
+                    patternId: "pat-1",
+                    query: "Missing X-Frame-Options",
+                    filePath: "/Login",
+                    status: "open",
+                    recurrenceCount: 0,
+                  },
+                  {
+                    _id: "obs-wontfix-1",
+                    patternId: "pat-2",
+                    query: "Server Header",
+                    filePath: "/",
+                    status: "wont_fix",
+                    recurrenceCount: 0,
+                  },
+                ]),
+              }),
             }),
             bulkWrite,
           };
@@ -917,19 +961,22 @@ describe("ObservationDrawer & RepositoryDastModal (fluxo DAST)", () => {
       "507f1f77bcf86cd799439055",
     );
     expect(claimed).toBe(true);
-    expect(bulkWrite).toHaveBeenCalledWith([
-      {
-        updateOne: {
-          filter: { _id: "obs-open-1" },
-          update: {
-            $set: expect.objectContaining({
-              status: "resolved",
-              resolvedReason: "scan-not-found",
-            }),
+    expect(bulkWrite).toHaveBeenCalledWith(
+      [
+        {
+          updateOne: {
+            filter: { _id: "obs-open-1" },
+            update: {
+              $set: expect.objectContaining({
+                status: "resolved",
+                resolvedReason: "scan-not-found",
+              }),
+            },
           },
         },
-      },
-    ]);
+      ],
+      { ordered: false },
+    );
     expect(insertManyEvents).toHaveBeenCalledWith([
       expect.objectContaining({
         type: "resolved",

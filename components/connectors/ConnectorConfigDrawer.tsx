@@ -755,7 +755,7 @@ export default function ConnectorConfigDrawer({
                       onChange={(e) => setBaseUrl(e.target.value)}
                       placeholder={
                         connector.id === "owasp-zap"
-                          ? "http://localhost:8090"
+                          ? "http://debitboard-zap:8090"
                           : "https://api.exemplo.com"
                       }
                       className="w-full rounded-lg border border-border bg-elevated px-3 py-2 text-xs text-heading"

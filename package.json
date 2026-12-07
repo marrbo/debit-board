@@ -87,7 +87,7 @@
     "tailwindcss": "^4.3.3",
     "typescript": "^5.5.3",
     "typescript-eslint": "^8.68.0",
-    "undici": "^8.11.2",
+    "undici": "8.14.1",
     "vitest": "^4.1.11"
   },
   "allowScripts": {
@@ -113,9 +113,7 @@
     "@ai-sdk/vue": "3.0.290",
     "ai": "6.0.290",
     "@scalar/api-reference": "^1.87.0",
-    "ts-deepmerge": "8.0.0",
-    "@scalar/json-magic": {
-      "undici": "7.29.1"
-    }
+    "undici": "8.14.1",
+    "ts-deepmerge": "8.0.0"
   }
 }
