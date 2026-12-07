@@ -27,7 +27,7 @@
     "@nivo/core": "^0.99.0",
     "@nivo/line": "^0.99.0",
     "@nivo/pie": "^0.99.0",
-    "@scalar/api-reference-react": "^0.8.36",
+    "@scalar/api-reference-react": "0.9.93",
     "@scalar/themes": "^0.18.0",
     "@sentry/nextjs": "^11.21.0",
     "@tailwindcss/postcss": "^4.3.3",
@@ -58,7 +58,7 @@
     "react-to-print": "^3.3.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
-    "uuid": "^14.0.2"
+    "uuid": "11.1.1"
   },
   "devDependencies": {
     "@codecov/webpack-plugin": "^2.0.1",
@@ -104,16 +104,22 @@
     "tree-sitter-json@0.24.8": true
   },
   "overrides": {
-    "glob": "^11.0.0",
-    "rimraf": "^6.0.0",
-    "uuid": "^14.0.2",
-    "lodash.isequal": "^4.5.0",
-    "@ai-sdk/provider-utils": "4.0.54",
-    "@ai-sdk/gateway": "3.0.200",
-    "@ai-sdk/vue": "3.0.290",
-    "ai": "6.0.290",
-    "@scalar/api-reference": "^1.87.0",
-    "undici": "8.14.1",
-    "ts-deepmerge": "8.0.0"
+    "@ai-sdk/provider-utils@<=4.0.54": "4.0.54",
+    "@ai-sdk/gateway@<=3.0.200": "3.0.200",
+    "@ai-sdk/vue@<=3.0.290": "3.0.290",
+    "ai@<=6.0.290": "6.0.290",
+    "brace-expansion@<=5.0.13": "5.0.13",
+    "jose@<=6.2.5": "6.2.5",
+    "highlight.js@<=11.12.0": "11.12.0",
+    "inline-style-parser@<=0.2.9": "0.2.9",
+    "lodash.isequal@<=4.5.0": "4.5.0",
+    "minimatch@<=11.0.10": "11.0.10",
+    "preact-render-to-string@<=6.8.1": "6.8.1",
+    "rimraf@<=6.0.0": "^6.0.0",
+    "traverse@<=0.3.10": "0.3.10",
+    "ts-deepmerge@<=8.0.0": "8.0.0",
+    "undici@<=8.14.1": "8.14.1",
+    "uuid@<=11.1.1": "11.1.1",
+    "glob@<=14.0.6": "14.0.6"
   }
 }
