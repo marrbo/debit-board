@@ -1,27 +1,17 @@
 {
   "name": "debit-board",
   "description": "[db] Debit-Board API",
-<<<<<<< HEAD
   "version": "2026.12.10",
-=======
-  "version": "2026.9.30",
->>>>>>> origin/main
   "private": true,
   "type": "module",
   "scripts": {
     "disable-telemetry": "npx next telemetry disable",
     "dev": "next dev --turbopack",
     "dev:https": "npx next dev --experimental-https-key ./localhost-key.pem --experimental-https-cert ./localhost-cert.pem",
-<<<<<<< HEAD
     "build": "next build",
     "build:prod": "next build && cp .env .next/standalone/.env && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/",
     "start": "node --env-file=.next/standalone/.env .next/standalone/server.js",
     "prod": "npm ci && npm run start",
-=======
-    "build": "next build && cp .env.production.local .next/standalone/.env && cp -r public .next/standalone/ && cp -r .next/static .next/standalone/.next/",
-    "start": "node --env-file=.next/standalone/.env .next/standalone/server.js",
-    "prod": "yarn run build && yarn run start",
->>>>>>> origin/main
     "lint": "npx eslint . --fix",
     "test": "vitest",
     "test:watch": "vitest --watch",
@@ -39,13 +29,9 @@
     "@nivo/pie": "^0.99.0",
     "@scalar/api-reference-react": "^0.8.36",
     "@scalar/themes": "^0.18.0",
-<<<<<<< HEAD
     "@sentry/nextjs": "^11.21.0",
     "@tailwindcss/postcss": "^4.3.3",
     "@vitest/mocker": "5.1.2",
-=======
-    "@sentry/nextjs": "^10.75.0",
->>>>>>> origin/main
     "ajv": "^8.20.0",
     "azure-devops-node-api": "^15.1.2",
     "chart.js": "^4.4.0",
@@ -53,21 +39,14 @@
     "date-fns": "^4.4.0",
     "dompurify": "3.5.0",
     "exceljs": "^3.10.0",
-<<<<<<< HEAD
     "fast-uri": "4.2.4",
-=======
->>>>>>> origin/main
     "html2canvas": "^1.4.1",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.8",
     "lucide-react": "^1.47.0",
     "mongodb": "^7.5.0",
     "mongoose": "^9.9.2",
-<<<<<<< HEAD
     "next": "^16.3.8",
-=======
-    "next": "^16.3.6",
->>>>>>> origin/main
     "next-auth": "^4.24.15",
     "rasterizehtml": "^1.4.1",
     "react": "^19.3.0",
@@ -81,20 +60,12 @@
     "remark-gfm": "^4.0.1",
     "server-only": "^0.0.1",
     "uuid": "^14.0.2",
-<<<<<<< HEAD
     "zod": "4.6.7"
-=======
-    "zod": "^4.6.5"
->>>>>>> origin/main
   },
   "devDependencies": {
     "@codecov/webpack-plugin": "^2.0.1",
     "@mui/material-nextjs": "^9.4.0",
-<<<<<<< HEAD
     "@tailwindcss/typography": "^0.5.4",
-=======
-    "@tailwindcss/typography": "^0.5.20",
->>>>>>> origin/main
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.2",
@@ -110,19 +81,11 @@
     "@vitest/ui": "^4.1.11",
     "autoprefixer": "^10.4.19",
     "eslint": "^9",
-<<<<<<< HEAD
     "eslint-config-next": "^16.2.35",
     "jsdom": "^30.0.1",
     "nextjs-auto-swagger-gen": "^1.0.1",
     "postcss": "^8.4.39",
     "tailwindcss": "^4.3.3",
-=======
-    "eslint-config-next": "^16.3.6",
-    "jsdom": "^30.0.1",
-    "nextjs-auto-swagger-gen": "^1.0.1",
-    "postcss": "^8.4.39",
-    "tailwindcss": "^3.4.19",
->>>>>>> origin/main
     "typescript": "^5.5.3",
     "typescript-eslint": "^8.68.0",
     "undici": "^8.11.2",
