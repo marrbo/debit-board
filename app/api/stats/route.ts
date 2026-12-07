@@ -2,48 +2,69 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { connectToDatabase } from "@/lib/mongodb";
 import { Observation } from "@/models/Observation";
-import { Project } from "@/models/Project";
-import { Team } from "@/models/Team";
-import { SavedQuery } from "@/models/SavedQuery";
-import { subDays, format } from "date-fns";
-import { parseDBQL } from "@/lib/parseDBQL";
+import { subDays, subHours, format } from "date-fns";
 import { requireSession } from "@/lib/api-auth";
 import { toObjectId } from "@/lib/mongo-id";
-import mongoose from "mongoose";
+import { buildObservationFilters } from "@/lib/observation-filters";
 import * as Sentry from "@sentry/nextjs";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
+interface EvolutionBucket {
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  total: number;
+  open: number;
+  recurring: number;
+  resolved: number;
+  wontFix: number;
+  expired: number;
+}
+
+function emptyBucket(): EvolutionBucket {
+  return {
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+    total: 0,
+    open: 0,
+    recurring: 0,
+    resolved: 0,
+    wontFix: 0,
+    expired: 0,
+  };
+}
+
 /**
- * Retorna estatísticas agregadas das observations do tenant.
+ * Estatísticas agregadas das observations do tenant.
  *
- * Este endpoint expõe a operação get em /api/stats.
+ * **Fonte única de filtros**: usa `buildObservationFilters` — os mesmos
+ * filtros aplicados aqui são aplicados em `/api/observations` e
+ * `/api/dashboard/stats`. Isso garante que TODOS os números retornados
+ * aqui (KPI, severidade, categoria, projetos, evolução) contem
+ * **exatamente o mesmo conjunto** de observations para o mesmo range.
  *
- * Suporta:
- *  - `range`: janela temporal (`24h`, `7d`, `14d`, `30d`). Default: `30d`.
- *  - `projectId`: filtra por um projeto específico (ignorado quando `all`).
- *  - `teamId`: filtra pelo time selecionado. `all` ou ausente = sem filtro.
- *  - `q`: filtra por consulta DBQL. Aceita **ID de SavedQuery** (resolvido
- *    server-side e respeitando visibilidade) ou **DBQL cru** (compatibilidade
- *    com cliques em fatias de gráfico).
+ * Aceita `range=1h|24h|7d|14d|30d|90d|all` (preset) **ou** `from` + `to`
+ * (ISO, custom). Quando ambos vêm preenchidos, `from`/`to` têm precedência.
+ *
+ * A janela de exibição do gráfico de evolução é derivada do próprio
+ * range. Quando `all`, usa o intervalo real dos dados (min/max de
+ * `firstSeen`). Nunca há um filtro "extra" por cima do range.
  *
  * @summary Estatísticas agregadas do tenant
- * @description Retorna KPIs (totais, status, SLA), distribuição por severidade
- *              e categoria, top 10 projetos (com quebra por status e severidade)
- *              e série temporal para os gráficos de evolução.
  * @tags Stats
  * @route GET /api/stats
  * @async
- * @access analyst, viewer
  * @function GET
- * @param {NextRequest} req - Requisição HTTP contendo os query params
- *                            `range`, `projectId`, `teamId` e `q`.
- * @returns {Promise<NextResponse>} JSON com `kpi`, `severityTotals`,
- *                                  `categoryTotals`, `projectTotals` e `chartData`.
+ * @param {NextRequest} req - Requisição HTTP.
+ * @returns {Promise<NextResponse>} `{ kpi, severityTotals, categoryTotals, projectTotals, chartData }`.
  * @throws {401} Sessão ausente ou inválida.
  * @throws {423} Usuário autenticado sem tenant associado.
- * @throws {500} Erro inesperado ao agregar dados (registrado no Sentry).
+ * @throws {500} Erro inesperado (registrado no Sentry).
  */
 export async function GET(req: NextRequest) {
   try {
@@ -51,101 +72,32 @@ export async function GET(req: NextRequest) {
     if (auth.ok === false) return auth.response;
 
     const tenantId = toObjectId(auth.user.tenantId);
-    const userSub = auth.user.sub;
-
     await connectToDatabase();
 
     const { searchParams } = new URL(req.url);
-    const range = searchParams.get("range") || "30d";
     const projectId = searchParams.get("projectId");
     const teamId = searchParams.get("teamId");
-    const qParam = searchParams.get("q");
+    const dbqlId = searchParams.get("q");
+    const range = searchParams.get("range");
+    const rangeFrom = searchParams.get("from");
+    const rangeTo = searchParams.get("to");
 
     // ============================================================
-    // 🔥 Resolve `q`: pode ser ID de saved query OU DBQL cru
+    // Filtro único — respeita DBQL + time + range. Nada além disso.
     // ============================================================
-    let finalSearchQuery = "";
-    if (qParam) {
-      const dbqlId = toObjectId(qParam);
-      if (dbqlId) {
-        const savedQuery = await SavedQuery.findOne({
-          _id: { $eq: dbqlId },
-          $or: [
-            { visibility: { $eq: "public" } },
-            { visibility: { $eq: "shared" }, tenantId: { $eq: tenantId } },
-            {
-              visibility: { $eq: "private" },
-              tenantId: { $eq: tenantId },
-              sub: { $eq: userSub },
-            },
-            {
-              visibility: { $eq: "temporary" },
-              tenantId: { $eq: tenantId },
-              sub: { $eq: userSub },
-            },
-          ],
-        }).lean();
+    const { match } = await buildObservationFilters({
+      tenantId,
+      dbqlId,
+      teamId,
+      range,
+      rangeFrom,
+      rangeTo,
+    });
 
-        if (savedQuery?.queryString) {
-          finalSearchQuery = savedQuery.queryString;
-        }
-      } else {
-        // Não é ObjectId válido → trata como DBQL cru (compat. e slices)
-        finalSearchQuery = qParam;
-      }
-    }
-
-    // ============================================================
-    // 🔥 Team filter (mesmo padrão do /api/dashboard/stats)
-    // ============================================================
-    let allowedProjectNames: string[] | null = null;
-    if (teamId && teamId !== "all") {
-      const teamObjectId = toObjectId(teamId);
-      if (teamObjectId) {
-        const team = await Team.findById(teamObjectId).lean();
-        if (team) {
-          const allowedProjectIds = (team.projectIds || []).map((id: any) => {
-            if (typeof id === "string" && mongoose.Types.ObjectId.isValid(id)) {
-              return new mongoose.Types.ObjectId(id);
-            }
-            return id;
-          });
-
-          const teamProjects = await Project.find({
-            _id: { $in: allowedProjectIds },
-          })
-            .select("name")
-            .lean();
-
-          allowedProjectNames = teamProjects.map((p) => p.name);
-        }
-      }
-    }
-
-    // ============================================================
-    // Match base
-    // ============================================================
-    let baseMatch: Record<string, unknown> = {};
-    if (tenantId) baseMatch.tenantId = tenantId;
-
-    if (range === "7d") baseMatch.firstSeen = { $gte: subDays(new Date(), 7) };
-    else if (range === "14d")
-      baseMatch.firstSeen = { $gte: subDays(new Date(), 14) };
-    else if (range === "30d")
-      baseMatch.firstSeen = { $gte: subDays(new Date(), 30) };
-
-    if (projectId && projectId !== "all") baseMatch.project = projectId;
-
-    if (allowedProjectNames !== null && allowedProjectNames.length > 0) {
-      baseMatch.project = { $in: allowedProjectNames };
-    }
-
-    if (finalSearchQuery) {
-      const parsedMatch = parseDBQL(finalSearchQuery);
-      if (parsedMatch && Object.keys(parsedMatch).length > 0) {
-        baseMatch = { $and: [baseMatch, parsedMatch] };
-      }
-    }
+    const baseMatch: Record<string, unknown> =
+      projectId && projectId !== "all"
+        ? { $and: [match, { project: projectId }] }
+        : match;
 
     // ============================================================
     // KPIs
@@ -197,45 +149,68 @@ export async function GET(req: NextRequest) {
     // ============================================================
     // Categorias
     // ============================================================
-    const categoryData = await Observation.aggregate([
-      { $match: baseMatch },
-      { $group: { _id: "$category", count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
+    const [categoryData, categoryGroupData] = await Promise.all([
+      Observation.aggregate([
+        { $match: baseMatch },
+        { $group: { _id: "$category", count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+      ]),
+      Observation.aggregate([
+        {
+          $match: {
+            ...baseMatch,
+            patternId: { $exists: true, $nin: [null, ""] },
+          },
+        },
+        { $group: { _id: { category: "$category", patternId: "$patternId" } } },
+        { $group: { _id: "$_id.category", count: { $sum: 1 } } },
+      ]),
     ]);
+
     const categoryTotals = categoryData.map((d: any) => ({
       label: d._id || "Sem Categoria",
       value: d.count,
     }));
 
-    // ============================================================
-    // Projetos (TOP 10 + detalhes por status/severidade)
-    // ============================================================
-    const projectData = await Observation.aggregate([
-      { $match: baseMatch },
-      { $group: { _id: "$project", count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-      { $limit: 10 },
-    ]);
+    const categoryGroupTotals: Record<string, number> = {};
+    categoryGroupData.forEach((item: any) => {
+      categoryGroupTotals[item._id] = item.count;
+    });
 
-    const projectStatusData = await Observation.aggregate([
-      { $match: baseMatch },
-      {
-        $group: {
-          _id: { project: "$project", status: "$status" },
-          count: { $sum: 1 },
-        },
-      },
-    ]);
+    if (Object.values(categoryGroupTotals).reduce((a, b) => a + b, 0) === 0) {
+      for (const c of categoryTotals) categoryGroupTotals[c.label] = c.value;
+    }
 
-    const projectSeverityData = await Observation.aggregate([
-      { $match: baseMatch },
-      {
-        $group: {
-          _id: { project: "$project", severity: "$severity" },
-          count: { $sum: 1 },
-        },
-      },
-    ]);
+    // ============================================================
+    // Projetos (TOP 10 + detalhes)
+    // ============================================================
+    const [projectData, projectStatusData, projectSeverityData] =
+      await Promise.all([
+        Observation.aggregate([
+          { $match: baseMatch },
+          { $group: { _id: "$project", count: { $sum: 1 } } },
+          { $sort: { count: -1 } },
+          { $limit: 10 },
+        ]),
+        Observation.aggregate([
+          { $match: baseMatch },
+          {
+            $group: {
+              _id: { project: "$project", status: "$status" },
+              count: { $sum: 1 },
+            },
+          },
+        ]),
+        Observation.aggregate([
+          { $match: baseMatch },
+          {
+            $group: {
+              _id: { project: "$project", severity: "$severity" },
+              count: { $sum: 1 },
+            },
+          },
+        ]),
+      ]);
 
     const projectStatusTotals = projectStatusData.reduce(
       (acc: any, item: any) => {
@@ -265,32 +240,53 @@ export async function GET(req: NextRequest) {
     }));
 
     // ============================================================
-    // Evolução (chartData)
+    // Evolução — respeita o range, sem filtro extra.
     // ============================================================
-    const days =
-      range === "24h" ? 1 : range === "7d" ? 7 : range === "14d" ? 14 : 30;
-    const dateFilter = { $gte: subDays(new Date(), days) };
+    // 1. Determina a janela de exibição a partir do range.
+    //    - Presets: [agora - N, agora]
+    //    - Custom:  [from, to]
+    //    - "all":   [min(firstSeen) dos dados, agora]
+    // ------------------------------------------------------------
+    const rangeEnd = new Date();
+    let rangeStart: Date;
 
-    const evolutionSeverityData = await Observation.aggregate([
-      { $match: { ...baseMatch, firstSeen: dateFilter } },
+    if (rangeFrom && rangeTo) {
+      rangeStart = new Date(rangeFrom);
+      rangeEnd.setTime(new Date(rangeTo).getTime());
+    } else if (range === "1h") {
+      rangeStart = subHours(rangeEnd, 1);
+    } else if (range === "24h") {
+      rangeStart = subHours(rangeEnd, 24);
+    } else if (range === "7d") {
+      rangeStart = subDays(rangeEnd, 7);
+    } else if (range === "14d") {
+      rangeStart = subDays(rangeEnd, 14);
+    } else if (range === "30d") {
+      rangeStart = subDays(rangeEnd, 30);
+    } else if (range === "90d") {
+      rangeStart = subDays(rangeEnd, 90);
+    } else {
+      // "all" ou valor desconhecido → usa a extensão real dos dados.
+      const minResult = await Observation.aggregate([
+        { $match: baseMatch },
+        { $group: { _id: null, min: { $min: "$firstSeen" } } },
+      ]);
+      const dataMin: Date | undefined = minResult[0]?.min;
+      rangeStart = dataMin ? new Date(dataMin) : subDays(rangeEnd, 30);
+    }
+
+    // ------------------------------------------------------------
+    // 2. Agrega usando o MESMO `baseMatch` — sem filtro extra.
+    // ------------------------------------------------------------
+    const evolutionData = await Observation.aggregate([
+      { $match: baseMatch },
       {
         $group: {
           _id: {
-            day: { $dateToString: { format: "%Y-%m-%d", date: "$firstSeen" } },
+            day: {
+              $dateToString: { format: "%Y-%m-%d", date: "$firstSeen" },
+            },
             severity: "$severity",
-          },
-          count: { $sum: 1 },
-        },
-      },
-      { $sort: { "_id.day": 1 } },
-    ]);
-
-    const evolutionStatusData = await Observation.aggregate([
-      { $match: { ...baseMatch, firstSeen: dateFilter } },
-      {
-        $group: {
-          _id: {
-            day: { $dateToString: { format: "%Y-%m-%d", date: "$firstSeen" } },
             status: "$status",
           },
           count: { $sum: 1 },
@@ -299,45 +295,47 @@ export async function GET(req: NextRequest) {
       { $sort: { "_id.day": 1 } },
     ]);
 
-    const today = new Date();
-    const chartData: any[] = [];
-    for (let i = days - 1; i >= 0; i--) {
-      const key = format(subDays(today, i), "yyyy-MM-dd");
-      chartData.push({
-        label: key,
-        critical: 0,
-        high: 0,
-        medium: 0,
-        low: 0,
-        total: 0,
-        open: 0,
-        recurring: 0,
-        resolved: 0,
-        wontFix: 0,
-        expired: 0,
-      });
+    // ------------------------------------------------------------
+    // 3. Gera os buckets por dia para toda a janela.
+    // ------------------------------------------------------------
+    const chartData: Array<{ label: string } & EvolutionBucket> = [];
+    const cursor = new Date(rangeStart);
+    cursor.setHours(0, 0, 0, 0);
+    const endDay = new Date(rangeEnd);
+    endDay.setHours(23, 59, 59, 999);
+
+    while (cursor <= endDay) {
+      chartData.push({ label: format(cursor, "yyyy-MM-dd"), ...emptyBucket() });
+      cursor.setDate(cursor.getDate() + 1);
     }
 
     const dayMap = new Map<string, number>();
     chartData.forEach((item, index) => dayMap.set(item.label, index));
 
-    evolutionSeverityData.forEach((item: any) => {
-      const idx = dayMap.get(item._id.day);
+    // ------------------------------------------------------------
+    // 4. Preenche os buckets com o resultado da agregação.
+    //    A soma de todos os buckets == `kpi.total`.
+    // ------------------------------------------------------------
+    evolutionData.forEach((row: any) => {
+      const idx = dayMap.get(row._id.day);
       if (idx === undefined) return;
-      const sev = item._id.severity || "unknown";
-      chartData[idx][sev] = (chartData[idx][sev] || 0) + item.count;
-      chartData[idx].total += item.count;
-    });
 
-    evolutionStatusData.forEach((item: any) => {
-      const idx = dayMap.get(item._id.day);
-      if (idx === undefined) return;
-      const status = item._id.status || "unknown";
-      if (status === "wont_fix") chartData[idx].wontFix += item.count;
-      else if (status === "resolved") chartData[idx].resolved += item.count;
-      else if (status === "open") chartData[idx].open += item.count;
-      else if (status === "recurring") chartData[idx].recurring += item.count;
-      else if (status === "expired") chartData[idx].expired += item.count;
+      const b = chartData[idx];
+      const sev = row._id.severity || "unknown";
+      const status = row._id.status || "unknown";
+      const count = row.count;
+
+      if (sev === "critical") b.critical += count;
+      else if (sev === "high") b.high += count;
+      else if (sev === "medium") b.medium += count;
+      else if (sev === "low") b.low += count;
+      b.total += count;
+
+      if (status === "open") b.open += count;
+      else if (status === "resolved") b.resolved += count;
+      else if (status === "recurring") b.recurring += count;
+      else if (status === "wont_fix") b.wontFix += count;
+      else if (status === "expired") b.expired += count;
     });
 
     return NextResponse.json({
@@ -352,6 +350,7 @@ export async function GET(req: NextRequest) {
       },
       severityTotals,
       categoryTotals,
+      categoryGroupTotals,
       projectTotals: projectTotalsArray,
       chartData,
     });

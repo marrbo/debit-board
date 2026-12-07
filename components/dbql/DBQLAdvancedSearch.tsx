@@ -20,6 +20,9 @@ import {
   Globe,
   TimerReset,
   HatGlasses,
+  Loader2,
+  Sparkles,
+  Wand2,
 } from "lucide-react";
 import DBQLRichInput from "./DBQLRichInput";
 import DBQLHelpModal from "./DBQLHelpModal";
@@ -85,6 +88,9 @@ const parseInputToTags = (input: string): string[] => {
   return matches.map((m) => m.trim());
 };
 
+const sanitizeUrlParam = (value: string): string =>
+  value.replace(/^https?:\/\//i, "").trim();
+
 const validateDBQL = (query: string): ValidationError[] => {
   if (!query) return [];
   const errors: ValidationError[] = [];
@@ -106,7 +112,7 @@ const validateDBQL = (query: string): ValidationError[] => {
     const cleanToken = token.replace(/^\(+/, "").replace(/\)+$/, "");
     const lower = cleanToken.toLowerCase();
 
-    const isOperator = ["and", "or", "not"].includes(lower);
+    const isOperator = ["and", "or", "not", "!"].includes(lower);
     const isParen = /^[()]+$/.test(token);
     const isField = /^!?[a-zA-Z0-9_.]+(>=|<=|>|<|!=|:|=)/.test(cleanToken);
 
@@ -205,18 +211,17 @@ const validateDBQL = (query: string): ValidationError[] => {
 };
 
 const getEditingToken = (text: string) => {
-  const tokens: string[] = text
-    .split(/(?=\b(?:and|or|not)\b|\s)/i)
-    .map((t) => t.trim())
-    .filter(Boolean);
+  const tokens = text.match(/("[^"]*"|[^"\s]+|"[^"]*$)/g) || [];
   const currentToken = tokens[tokens.length - 1] || "";
+
   const cleanToken = currentToken.replace(
     /^[\(!]+|\b(?:and\s+not|or\s+not|not|and|or)\s+/gi,
     "",
   );
 
-  const match = cleanToken.match(/^([a-zA-Z0-9_]+)(>=|<=|>|<|!=|:|=)(.*)$/);
+  const match = cleanToken.match(/^([a-zA-Z0-9_.]+)(>=|<=|>|<|!=|:|=)(.*)$/);
   if (!match) return null;
+
   return {
     rawToken: currentToken,
     cleanToken,
@@ -260,9 +265,15 @@ export default function DBQLAdvancedSearch({
   const [saveName, setSaveName] = useState("");
   const [saveVisibility, setSaveVisibility] = useState<Visibility>("private");
   const [isSavedDropdownOpen, setIsSavedDropdownOpen] = useState(false);
+
+  // IA
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [aiNaturalInput, setAiNaturalInput] = useState("");
-  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [aiGeneratedQuery, setAiGeneratedQuery] = useState("");
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [copiedGenerated, setCopiedGenerated] = useState(false);
+
   const [savedQueries, setSavedQueries] = useState<ISavedQuery[]>([]);
   const [tempQuery, setTempQuery] = useState<ISavedQuery>();
   const [isLoading, setIsLoading] = useState(true);
@@ -283,7 +294,7 @@ export default function DBQLAdvancedSearch({
   userSub = userSub ?? session?.user?.sub;
 
   // ============================================================
-  // Derivados (o compilador memoiza automaticamente)
+  // Derivados
   // ============================================================
   const currentEditingQuery =
     mode === "advanced"
@@ -300,6 +311,23 @@ export default function DBQLAdvancedSearch({
     !!activeSavedQuery &&
     activeSavedQuery.visibility !== "temporary" &&
     currentEditingQuery !== originalQueryString;
+
+  // ============================================================
+  // Navegação de URL
+  // ============================================================
+  const replaceUrlParams = (
+    updates: Record<string, string | null>,
+    extraDelete: string[] = [],
+  ) => {
+    const params = new URLSearchParams(searchParams.toString());
+    Object.entries(updates).forEach(([k, v]) => {
+      if (v === null) params.delete(k);
+      else params.set(k, sanitizeUrlParam(v));
+    });
+    extraDelete.forEach((k) => params.delete(k));
+    const qs = params.toString();
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+  };
 
   // ============================================================
   // Handlers
@@ -323,10 +351,7 @@ export default function DBQLAdvancedSearch({
     const targetMode = hasComplexSyntax(q.queryString) ? "advanced" : "tags";
     applyQuery(q, targetMode);
 
-    const params = new URLSearchParams(searchParams.toString());
-    params.set("q", id);
-    params.set("m", targetMode === "advanced" ? "a" : "t");
-    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    replaceUrlParams({ q: id, m: targetMode === "advanced" ? "a" : "t" });
     setDBQLQueryId(pathname, id);
 
     onSearch?.(id);
@@ -342,10 +367,7 @@ export default function DBQLAdvancedSearch({
     setMode("tags");
     lastLoadedKeyRef.current = null;
 
-    const params = new URLSearchParams(searchParams.toString());
-    params.delete("q");
-    params.delete("m");
-    router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+    replaceUrlParams({ q: null, m: null });
     clearDBQLQueryId(pathname);
 
     onSearch?.("");
@@ -354,8 +376,9 @@ export default function DBQLAdvancedSearch({
     setTempQuery(undefined);
   };
 
-  const executeSearch = async () => {
-    const fullQuery = currentEditingQuery;
+  const executeSearch = async (overrideQuery?: string) => {
+    const fullQuery =
+      overrideQuery !== undefined ? overrideQuery : currentEditingQuery;
     const currentMode = mode;
 
     if (!fullQuery) {
@@ -392,21 +415,30 @@ export default function DBQLAdvancedSearch({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(body),
         });
-        if (res.ok) {
-          const saved = (await res.json()) as ISavedQuery;
-          const newId = saved._id.toString();
-          setActiveSavedQuery(saved);
-          setOriginalQueryString(saved.queryString);
-          setActiveQueryString(fullQuery);
 
-          const params = new URLSearchParams(searchParams.toString());
-          params.set("q", newId);
-          params.set("m", currentMode === "advanced" ? "a" : "t");
-          router.replace(`${pathname}?${params.toString()}`, { scroll: false });
-          setDBQLQueryId(pathname, newId);
-
-          onSearch?.(newId);
+        if (!res.ok) {
+          // 🔥 Não falha mais em silêncio
+          const errText = await res.text().catch(() => "");
+          console.error(
+            `[DBQL] ${method} /api/saved-query falhou (${res.status}):`,
+            errText,
+          );
+          return;
         }
+
+        const saved = (await res.json()) as ISavedQuery;
+        const newId = saved._id.toString();
+        setActiveSavedQuery(saved);
+        setOriginalQueryString(saved.queryString);
+        setActiveQueryString(fullQuery);
+
+        replaceUrlParams({
+          q: newId,
+          m: currentMode === "advanced" ? "a" : "t",
+        });
+        setDBQLQueryId(pathname, newId);
+
+        onSearch?.(newId);
       } else if (fullQuery !== originalQueryString) {
         const res = await fetch("/api/saved-query", {
           method: "PUT",
@@ -426,20 +458,16 @@ export default function DBQLAdvancedSearch({
           setOriginalQueryString(updated.queryString);
           setActiveQueryString(fullQuery);
 
-          const params = new URLSearchParams(searchParams.toString());
-          params.set("m", currentMode === "advanced" ? "a" : "t");
-          router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+          replaceUrlParams({ m: currentMode === "advanced" ? "a" : "t" });
           setDBQLQueryId(pathname, updatedId);
           if (updated.visibility === "temporary") setTempQuery(updated);
 
           onSearch?.(updatedId);
         }
       } else {
-        const params = new URLSearchParams(searchParams.toString());
         const expectedMode = currentMode === "advanced" ? "a" : "t";
-        if (params.get("m") !== expectedMode) {
-          params.set("m", expectedMode);
-          router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+        if (searchParams.get("m") !== expectedMode) {
+          replaceUrlParams({ m: expectedMode });
         }
         setActiveQueryString(fullQuery);
         onSearch?.(activeSavedQuery?._id?.toString() || "");
@@ -463,7 +491,7 @@ export default function DBQLAdvancedSearch({
       if (mode === "tags" && inputValue.trim()) {
         setTags([...tags, inputValue.trim()]);
         setInputValue("");
-        executeSearch();
+        executeSearch(tags.join(" "));
       } else {
         executeSearch();
       }
@@ -550,10 +578,10 @@ export default function DBQLAdvancedSearch({
         setIsSaveModalOpen(false);
         setSaveName("");
 
-        const params = new URLSearchParams(searchParams.toString());
-        params.set("q", newId);
-        params.set("m", mode === "advanced" ? "a" : "t");
-        router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+        replaceUrlParams({
+          q: newId,
+          m: mode === "advanced" ? "a" : "t",
+        });
         setDBQLQueryId(pathname, newId);
 
         const listRes = await fetch(`/api/saved-query?context=${dbqlContext}`, {
@@ -615,7 +643,7 @@ export default function DBQLAdvancedSearch({
         method: "DELETE",
       });
       if (res.ok) {
-        if (activeSavedQuery?._id.equals(id)) clearAllInternal();
+        if (activeSavedQuery?._id.toString() === id) clearAllInternal();
         const listRes = await fetch(`/api/saved-query?context=${dbqlContext}`, {
           cache: "no-store",
         });
@@ -643,9 +671,52 @@ export default function DBQLAdvancedSearch({
   };
 
   // ============================================================
+  // IA
+  // ============================================================
+  const handleGenerateQuery = async () => {
+    const naturalLanguage = aiNaturalInput.trim();
+    if (!naturalLanguage || aiGenerating) return;
+
+    setAiGenerating(true);
+    setAiError(null);
+    setAiGeneratedQuery("");
+    setCopiedGenerated(false);
+
+    try {
+      const res = await fetch("/api/ai/dbql-generate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ naturalLanguage, context: dbqlContext }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Erro ao gerar DBQL");
+      setAiGeneratedQuery(data.query);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Erro desconhecido");
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleApplyGenerated = () => {
+    if (!aiGeneratedQuery) return;
+    const targetMode = hasComplexSyntax(aiGeneratedQuery) ? "advanced" : "tags";
+    setMode(targetMode);
+    if (targetMode === "advanced") {
+      setInputValue(aiGeneratedQuery);
+      setTags([]);
+    } else {
+      setTags(parseInputToTags(aiGeneratedQuery));
+      setInputValue("");
+    }
+    setIsAiModalOpen(false);
+    setAiGeneratedQuery("");
+    setAiNaturalInput("");
+  };
+
+  // ============================================================
   // Effects
   // ============================================================
-  // Sincronização com valor externo
   useEffect(() => {
     if (value === undefined || value === lastValueRef.current) return;
     lastValueRef.current = value;
@@ -669,7 +740,6 @@ export default function DBQLAdvancedSearch({
     });
   }, [value]);
 
-  // Dropdown: resize
   useEffect(() => {
     if (!isSavedDropdownOpen || !savedButtonRef.current) return;
     const handleResize = () => {
@@ -689,7 +759,6 @@ export default function DBQLAdvancedSearch({
     return () => window.removeEventListener("resize", handleResize);
   }, [isSavedDropdownOpen]);
 
-  // Dropdown: click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent | TouchEvent) => {
       if (
@@ -706,16 +775,13 @@ export default function DBQLAdvancedSearch({
       document.removeEventListener("pointerdown", handleClickOutside);
   }, []);
 
-  // Carregamento: URL > local-settings > vazio
   useEffect(() => {
     const loadFromUrl = async () => {
       const storedId = getDBQLQueryId(pathname);
       const targetId = rawUrlQueryId || storedId || "";
 
       if (!rawUrlQueryId && storedId) {
-        const params = new URLSearchParams(searchParams.toString());
-        params.set("q", storedId);
-        router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+        replaceUrlParams({ q: storedId });
         return;
       }
 
@@ -764,11 +830,8 @@ export default function DBQLAdvancedSearch({
         setTags([]);
         onSearch?.("");
 
-        const params = new URLSearchParams(searchParams.toString());
-        if (params.has("q") || params.has("m")) {
-          params.delete("q");
-          params.delete("m");
-          router.replace(`${pathname}?${params.toString()}`, { scroll: false });
+        if (searchParams.has("q") || searchParams.has("m")) {
+          replaceUrlParams({ q: null, m: null });
         }
       } catch (err) {
         console.error("Erro ao carregar query da URL:", err);
@@ -781,7 +844,6 @@ export default function DBQLAdvancedSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawUrlQueryId, urlModeParam, pathname, router, searchParams, onSearch]);
 
-  // Lista de queries salvas
   useEffect(() => {
     const fetchSavedQueries = async () => {
       try {
@@ -817,7 +879,6 @@ export default function DBQLAdvancedSearch({
     fetchSavedQueries();
   }, [dbqlContext, session?.user?.name, session?.user?.tenantId, userSub]);
 
-  // Sugestões
   useEffect(() => {
     const tokenData = getEditingToken(inputValue);
     if (!tokenData || !tokenData.fieldKey || tokenData.query?.includes("*")) {
@@ -892,7 +953,6 @@ export default function DBQLAdvancedSearch({
     };
   }, [inputValue, dbqlContext]);
 
-  // Aviso de saída sem salvar
   useEffect(() => {
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (isQueryModified) {
@@ -904,38 +964,6 @@ export default function DBQLAdvancedSearch({
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [isQueryModified]);
 
-  // ============================================================
-  // Prompt IA (derivado)
-  // ============================================================
-  const generatedAiPromptText = `Você é um assistente especialista na Debit Board Query Language (DBQL).
-Contexto atual da interface: ${dbqlContext} (AdvancedQuery - DBQL).
-
-Abaixo está a documentação técnica oficial da sintaxe DBQL para você seguir rigorosamente ao gerar consultas:
-
-🔍 Estrutura Básica:
-- Padrão: propriedade:valor
-- Valores com espaços ou caracteres especiais devem ser envolvidos em aspas duplas (" "). Ex: category:"Broken Access Control"
-
-📋 Propriedades Disponíveis:
-- category: Categoria da vulnerabilidade
-- severity: Severidade (critical, high, medium, low)
-- branch: Nome do branch
-- project: Nome do projeto
-- repository: Nome do repositório
-- status: Status atual (new, open, resolved, recurring, wont_fix)
-- is: Filtros especiais (ex: is:unresolved)
-- fileName: Nome do arquivo, suporta curingas (*)
-
-⚙️ Operadores Lógicos e Símbolos:
-- AND, OR, NOT / !
-- ( ) para agrupamento
-- * para Wildcard
-
-Solicitação do usuário em linguagem natural:
-"${aiNaturalInput}"
-
-Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente formatada e pronta para uso.`;
-
   const VISIBILITY_ICONS: Record<string, React.ReactNode> = {
     temporary: <TimerReset size={12} className="text-muted" />,
     private: <HatGlasses size={12} className="text-muted" />,
@@ -943,22 +971,26 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
     shared: <Share2 size={12} className="text-muted" />,
   };
 
+  const hasContent = tags.length > 0 || inputValue.trim() !== "";
+  const hasActiveSearch = !!activeQueryString || !!activeSavedQuery;
+  const showActions = hasContent || hasActiveSearch;
+
   // ============================================================
   // Render
   // ============================================================
   return (
     <div className="relative w-full flex flex-col gap-1.5">
       <div
-        className={`relative flex flex-col bg-elevated border rounded-lg px-4 py-3 shadow-sm hover:drop-shadow-lg transition-none outline-none ring-0 focus-within:ring-0 focus:outline-none gap-3 ${
+        className={`relative z-20 flex flex-col bg-elevated border rounded-lg px-4 py-3 shadow-sm hover:shadow-md transition-shadow outline-none ring-0 focus-within:ring-0 focus:outline-none gap-3 ${
           syntaxErrors.length > 0
-            ? "border-apple-red"
+            ? "border-error"
             : "border-default dark:border-strong"
         }`}
       >
         <div className="flex items-start gap-2 w-full">
           <TriangleAlert
-            className={`w-4 h-4 shrink-0 ${
-              syntaxErrors.length > 0 ? "block text-error" : "hidden"
+            className={`w-4 h-4 shrink-0 text-error ${
+              syntaxErrors.length > 0 ? "block" : "hidden"
             }`}
           />
 
@@ -968,7 +1000,7 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                 {tags.map((tag, idx) => (
                   <span
                     key={idx}
-                    className="inline-flex items-center gap-1.5 text-[13px] bg-white dark:bg-[#2C2C2E] text-heading dark:text-heading px-2 py-1 rounded-md border border-default dark:border-strong shadow-sm hover:drop-shadow-lg font-mono font-medium"
+                    className="inline-flex items-center gap-1.5 text-[13px] bg-sunken text-heading px-2 py-1 rounded-md border border-default dark:border-strong shadow-sm font-mono font-medium"
                   >
                     {tag}
                     <button
@@ -983,14 +1015,14 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
               </div>
             )}
 
-            <div className="relative w-full min-h-[44px]">
+            <div className="relative w-full min-h-11">
               <DBQLRichInput
                 value={inputValue}
                 onChange={setInputValue}
                 onKeyDown={handleKeyDown}
                 placeholder={placeholder}
                 rows={2}
-                className="!bg-transparent !border-none !p-0 shadow-none py-1.5 px-0 z-10"
+                className="bg-transparent! border-none! p-0! shadow-none py-1.5 px-0 z-10"
               />
 
               <DBQLSuggestions
@@ -1006,24 +1038,24 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
 
         <div className="flex items-center justify-between gap-2 pt-2 border-t border-default dark:border-strong text-xs">
           <div className="text-[11px] text-muted flex items-center gap-2">
-            {(tags.length > 0 || inputValue) && (
+            {showActions && (
               <div className="flex items-center gap-1.5 mr-5">
                 <button
                   type="button"
                   onClick={handleExecuteSearch}
                   disabled={syntaxErrors.length > 0}
-                  className="hover:!bg-green-500 hover:text-white text-green-500 transition-colors flex items-center gap-1 ml-1 disabled:opacity-40 disabled:hover:text-muted"
+                  className="text-success hover:bg-success! hover:text-inverse! focus-visible:outline-none! disabled:pointer-events-none disabled:opacity-40 transition-colors flex items-center gap-1 ml-1 px-2 py-1 rounded-md"
                 >
                   <PlayCircleIcon className="w-3 h-3" />
                   <span>Executar</span>
                 </button>
               </div>
             )}
-            {(tags.length > 0 || inputValue) && (
+            {showActions && (
               <button
                 type="button"
                 onClick={clearAll}
-                className="hover:!bg-red-500 hover:!text-white text-error-500 transition-colors flex items-center gap-1"
+                className="text-error hover:bg-error! hover:text-inverse! focus-visible:outline-none! transition-colors flex items-center gap-1 px-2 py-1 rounded-md"
               >
                 <X className="w-3 h-3" />
                 <span>Limpar</span>
@@ -1031,12 +1063,12 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
             )}
             {activeSavedQuery &&
               activeSavedQuery.visibility !== "temporary" && (
-                <div className="flex ml-5 items-center gap-1.5 border-l border-default px-7">
+                <div className="flex ml-5 items-center gap-1.5 border-l border-default dark:border-strong px-7">
                   <span
                     className={`w-2 h-2 rounded-full ${
                       isQueryModified
-                        ? "bg-amber-500 animate-pulse"
-                        : "bg-emerald-500"
+                        ? "bg-warning animate-pulse"
+                        : "bg-success"
                     }`}
                     title={
                       isQueryModified
@@ -1046,12 +1078,12 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                   />
                   <span>
                     Consulta:{" "}
-                    <strong className="text-heading dark:text-heading">
+                    <strong className="text-heading">
                       {activeSavedQuery.name}
                     </strong>
                   </span>
                   {isQueryModified && (
-                    <span className="text-amber-500 font-semibold text-[10px]">
+                    <span className="text-warning font-semibold text-[10px]">
                       (modificada)
                     </span>
                   )}
@@ -1080,7 +1112,7 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                 setIsSaveModalOpen(true);
               }}
               disabled={!currentEditingQuery || syntaxErrors.length > 0}
-              className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors disabled:opacity-40"
+              className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors hover:text-brand focus-visible:outline-none! disabled:pointer-events-none disabled:opacity-40"
             >
               <BookmarkPlus className="w-3.5 h-3.5" />
               <span>Salvar</span>
@@ -1091,12 +1123,12 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                 ref={savedButtonRef}
                 type="button"
                 onClick={handleToggleSavedDropdown}
-                className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors"
+                className="px-2.5 py-1 rounded-md flex items-center gap-1 transition-colors hover:text-brand focus-visible:outline-none!"
               >
                 <Bookmark className="w-3.5 h-3.5" />
                 <span>Salvas</span>
                 {realSavedQueries.length > 0 && (
-                  <span className="text-[12px] text-warning-500 px-1.5 py-0.2 rounded-full font-bold">
+                  <span className="text-[12px] text-warning px-1.5 py-0.2 rounded-full font-bold">
                     {realSavedQueries.length}
                   </span>
                 )}
@@ -1108,13 +1140,13 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                 createPortal(
                   <div
                     ref={savedDropdownRef}
-                    className="fixed z-[9999] w-80 shadow-sm drop-shadow-sm bg-sunken border border-default dark:border-strong rounded-lg shadow-xl"
+                    className="fixed z-9999 w-80 bg-elevated border border-default dark:border-strong rounded-lg shadow-xl"
                     style={{
                       top: dropdownPosition.top,
                       right: dropdownPosition.right,
                     }}
                   >
-                    <div className="flex items-center justify-between px-2 py-3 border-b">
+                    <div className="flex items-center justify-between px-2 py-3 border-b border-default dark:border-strong">
                       <span className="text-[11px] font-semibold text-muted uppercase tracking-wider">
                         CONSULTAS SALVAS
                       </span>
@@ -1126,7 +1158,7 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                           if (onManageQueries) onManageQueries();
                           else router.push("/settings/saved-queries");
                         }}
-                        className="text-xs text-brand dark:text-brand-300 hover:underline font-medium"
+                        className="text-xs text-brand hover:underline font-medium"
                       >
                         gerenciar
                       </button>
@@ -1141,9 +1173,9 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                         <div
                           key={q._id.toString()}
                           onClick={() => handleSelectSavedQuery(q)}
-                          className={`group relative text-left px-2.5 py-2 bg-elevated border-b dark:border-b-sunken last:rounded-b-xl last:border-none text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                          className={`group relative text-left px-2.5 py-2 bg-elevated border-b border-default dark:border-strong last:rounded-b-lg last:border-none text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             activeSavedQuery?._id === q._id
-                              ? "bg-sunken dark:text-brand-300 text-brand font-bold border-l-4 dark:border-l-brand-300 border-l-brand"
+                              ? "bg-sunken text-brand font-bold border-l-4 border-l-brand"
                               : "text-muted"
                           }`}
                         >
@@ -1153,7 +1185,7 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                                 {VISIBILITY_ICONS[q.visibility]}
                               </span>
                               <h3
-                                className="font-semibold group-hover:underline text-body dark:text-body truncate flex-1 min-w-0"
+                                className="font-semibold group-hover:underline text-body truncate flex-1 min-w-0"
                                 title={q.name}
                               >
                                 {q.name}
@@ -1181,47 +1213,70 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                 )}
             </div>
 
+            {/* === Switch Advanced === */}
             <button
               type="button"
               onClick={toggleMode}
-              className={`px-2.5 py-1 rounded-md font-semibold flex items-center gap-1 border ${
+              role="switch"
+              aria-checked={mode === "advanced"}
+              title={
                 mode === "advanced"
-                  ? "bg-brand/10 text-brand dark:text-brand-300 border-brand/20"
-                  : "text-muted border-transparent hover:border-default"
-              }`}
+                  ? "Desativar modo Advanced (voltar para Tags)"
+                  : "Ativar modo Advanced (sintaxe livre)"
+              }
+              className="group flex items-center gap-2 px-2 py-1 rounded-md transition-colors"
             >
+              {/* <span
+                className={`relative inline-flex h-4 w-7 items-center rounded-full transition-colors ${
+                  mode === "advanced" ? "bg-brand" : "bg-border-strong"
+                }`}
+              >
+                <span
+                  className={`inline-block h-3 w-3 transform rounded-full bg-elevated shadow transition-transform ${
+                    mode === "advanced" ? "translate-x-3.5" : "translate-x-0.5"
+                  }`}
+                />
+              </span> */}
               {mode === "advanced" ? (
                 <>
-                  <Code2 className="w-3.5 h-3.5" />
-                  <span>Advanced</span>
+                  <Code2
+                    className={`w-3.5 h-3.5 transition-colors ${
+                      mode === "advanced" ? "text-brand" : "text-muted"
+                    }`}
+                  />{" "}
+                  Advanced
                 </>
               ) : (
                 <>
-                  <TagIcon className="w-3.5 h-3.5" />
-                  <span>Tags</span>
+                  <TagIcon className="w-3.5 h-3.5 text-muted" /> Tags
                 </>
               )}
             </button>
 
+            {/* === Modal IA === */}
+            {/* Bot */}
             <button
               type="button"
               onClick={(e) => {
                 e.preventDefault();
                 setIsAiModalOpen(true);
+                setAiError(null);
+                setAiGeneratedQuery("");
               }}
-              title="Gerar com IA"
-              className="p-2 rounded-md transition-colors"
+              title="Gerar query com IA"
+              className="p-2 rounded-md transition-colors hover:text-brand focus-visible:outline-none!"
             >
               <Bot className="w-4 h-4" />
             </button>
 
+            {/* HelpCircle */}
             <button
               type="button"
               onClick={(e) => {
                 e.preventDefault();
                 setIsHelpModalOpen(true);
               }}
-              className="ml-2 p-2 rounded-md transition-colors"
+              className="ml-2 p-2 rounded-md transition-colors hover:text-brand focus-visible:outline-none!"
               title="Ajuda DBQL"
             >
               <HelpCircle className="w-4 h-4" />
@@ -1237,9 +1292,9 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
       </div>
 
       {syntaxErrors.length > 0 && (
-        <div className="flex flex-col gap-2 text-[12px] text-error mt-1 ml-1 font-medium bg-apple-red/5 p-3 rounded-lg border border-apple-red/15">
+        <div className="flex flex-col gap-2 text-[12px] text-error mt-1 ml-1 font-medium bg-error/5 p-3 rounded-lg border border-error/20">
           <div className="flex items-center gap-1.5 font-bold text-[14px]">
-            <TriangleAlert className="w-5 h-5 shrink-0 animate-pulse text-yellow-500" />
+            <TriangleAlert className="w-5 h-5 shrink-0 animate-pulse text-warning" />
             <span>Erros detectados ({syntaxErrors.length}):</span>
           </div>
           <ol className="list-decimal pl-5 space-y-2">
@@ -1247,14 +1302,14 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
               <li key={idx}>
                 <div className="mb-1">{err.error}</div>
                 {err.highlightIndex !== null && err.highlightIndex >= 0 && (
-                  <div className="font-mono text-[10px] bg-white dark:bg-[#1C1C1E] px-2 py-1 rounded border border-default text-heading dark:text-heading inline-block">
+                  <div className="font-mono text-[10px] bg-sunken px-2 py-1 rounded border border-default dark:border-strong text-heading inline-block">
                     <span>
                       {currentEditingQuery.substring(
                         Math.max(0, err.highlightIndex - 10),
                         err.highlightIndex,
                       )}
                     </span>
-                    <span className="bg-apple-red/25 text-error px-1 py-0.5 rounded font-bold mx-0.5">
+                    <span className="bg-error/25 text-error px-1 py-0.5 rounded font-bold mx-0.5">
                       {currentEditingQuery.substring(
                         err.highlightIndex,
                         err.highlightIndex + err.errorLength,
@@ -1278,9 +1333,9 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
         <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div
             ref={saveModalRef}
-            className="bg-white dark:bg-[#1C1C1E] border border-default dark:border-strong rounded-lg p-6 w-full max-w-md shadow-2xl flex flex-col gap-4"
+            className="bg-elevated border border-default dark:border-strong rounded-lg p-6 w-full max-w-md shadow-2xl flex flex-col gap-4"
           >
-            <h3 className="text-base font-bold text-heading dark:text-heading">
+            <h3 className="text-base font-bold text-heading">
               Salvar Consulta DBQL
             </h3>
             <form onSubmit={handleSaveSubmit} className="flex flex-col gap-3">
@@ -1293,7 +1348,7 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                   value={saveName}
                   onChange={(e) => setSaveName(e.target.value)}
                   placeholder="Ex: Observations Críticas de Segurança"
-                  className="px-3 py-2 bg-apple-border-light/20 dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading dark:text-heading"
+                  className="px-3 py-2 bg-sunken border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading"
                   autoFocus
                 />
               </div>
@@ -1306,7 +1361,7 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                   onChange={(e) =>
                     setSaveVisibility(e.target.value as Visibility)
                   }
-                  className="px-3 py-2 bg-apple-border-light/20 dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading dark:text-heading"
+                  className="px-3 py-2 bg-sunken border border-default dark:border-strong rounded-lg text-xs outline-none focus:border-brand text-heading"
                 >
                   <option value="private">Privada (Apenas você)</option>
                   <option value="shared">Compartilhada (Equipe)</option>
@@ -1317,14 +1372,14 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
                 <button
                   type="button"
                   onClick={() => setIsSaveModalOpen(false)}
-                  className="px-4 py-2 rounded-lg text-xs font-medium text-muted hover:bg-apple-border-light/30"
+                  className="px-4 py-2 rounded-lg text-xs font-medium text-muted hover:bg-surface transition-colors"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={!saveName.trim()}
-                  className="px-4 py-2 rounded-lg text-xs font-medium bg-brand hover:opacity-90 disabled:opacity-40"
+                  className="px-4 py-2 rounded-lg text-xs font-medium bg-brand text-brand-foreground hover:opacity-90 disabled:opacity-40 transition-opacity"
                 >
                   Salvar Consulta
                 </button>
@@ -1338,89 +1393,113 @@ Por favor, retorne APENAS a string da consulta DBQL resultante, perfeitamente fo
         <div className="fixed inset-0 bg-black/40 backdrop-blur-xs z-50 flex items-center justify-center p-4">
           <div
             ref={aiModalRef}
-            className="bg-white dark:bg-[#1C1C1E] border border-default dark:border-strong rounded-lg p-6 w-full max-w-lg shadow-2xl flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
+            className="bg-elevated border border-default dark:border-strong rounded-lg p-6 w-full max-w-lg shadow-2xl flex flex-col gap-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-heading dark:text-heading flex items-center gap-2">
-                <Bot className="w-4 h-4 text-brand dark:text-brand-300" />
-                <span>Gerar Query com IA (Copiar Prompt)</span>
+              <h3 className="text-base font-bold text-heading flex items-center gap-2">
+                <Wand2 className="w-4 h-4 text-brand" />
+                <span>Gerar Query com IA</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setIsAiModalOpen(false)}
-                className="text-muted hover:text-heading"
+                className="text-muted hover:text-heading transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="flex flex-col gap-3">
-              <p className="text-xs text-muted">
-                Descreva abaixo o que deseja buscar. O sistema vai gerar um
-                prompt estruturado contendo todas as regras da sintaxe DBQL e o
-                contexto atual (
-                <code className="text-brand">{dbqlContext}</code>) para você
-                colar na sua IA favorita.
-              </p>
-              <div className="flex flex-col gap-1">
-                <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-                  Sua busca em linguagem natural:
-                </label>
-                <textarea
-                  value={aiNaturalInput}
-                  onChange={(e) => {
-                    setAiNaturalInput(e.target.value);
-                    setCopiedPrompt(false);
-                  }}
-                  rows={3}
-                  placeholder="Ex: Quero todas as observations de severidade crítica ou alta do projeto GEPIN que não sejam do arquivo Auth"
-                  className="w-full bg-apple-border-light/20 dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg p-3 text-xs outline-none focus:border-brand text-heading dark:text-heading resize-none font-mono"
-                />
-              </div>
-              <div className="flex flex-col gap-1">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
-                    Prompt gerado com a documentação DBQL:
-                  </label>
-                  <span className="text-[10px] text-muted">
-                    Pronto para envio
-                  </span>
-                </div>
-                <div className="relative bg-apple-border-light/10 dark:bg-[#111113] border border-default dark:border-strong rounded-lg p-3 text-[11px] font-mono text-heading dark:text-heading max-h-48 overflow-y-auto whitespace-pre-wrap select-all">
-                  {generatedAiPromptText}
-                </div>
-              </div>
-              <div className="flex items-center justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAiModalOpen(false)}
-                  className="px-4 py-2 rounded-lg text-xs font-medium text-muted"
-                >
-                  Fechar
-                </button>
-                <button
-                  type="button"
-                  disabled={!aiNaturalInput.trim()}
-                  onClick={() => {
-                    navigator.clipboard.writeText(generatedAiPromptText);
-                    setCopiedPrompt(true);
-                    setTimeout(() => setCopiedPrompt(false), 3000);
-                  }}
-                  className="px-4 py-2 rounded-lg text-xs font-medium bg-brand text-white hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5 transition-all"
-                >
-                  {copiedPrompt ? (
-                    <>
-                      <Check className="w-3.5 h-3.5" />
-                      <span>Prompt Copiado!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copiar Prompt para IA</span>
-                    </>
-                  )}
-                </button>
-              </div>
+
+            <p className="text-xs text-muted">
+              Descreva em português o que deseja buscar. O modelo local gera a
+              query DBQL usando a mesma documentação do assistente.
+            </p>
+
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
+                Sua busca em linguagem natural:
+              </label>
+              <textarea
+                value={aiNaturalInput}
+                onChange={(e) => {
+                  setAiNaturalInput(e.target.value);
+                  setAiError(null);
+                }}
+                rows={3}
+                placeholder="Ex: todas as observations críticas do projeto GEPIN que estão abertas"
+                disabled={aiGenerating}
+                className="w-full bg-sunken border border-default dark:border-strong rounded-lg p-3 text-xs outline-none focus:border-brand text-heading resize-none font-mono disabled:opacity-60"
+              />
             </div>
+
+            <button
+              type="button"
+              onClick={handleGenerateQuery}
+              disabled={!aiNaturalInput.trim() || aiGenerating}
+              className="self-end px-4 py-2 rounded-lg text-xs font-medium bg-brand text-brand-foreground hover:opacity-90 disabled:opacity-40 flex items-center gap-1.5 transition-opacity"
+            >
+              {aiGenerating ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Gerando…</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Gerar Query</span>
+                </>
+              )}
+            </button>
+
+            {aiError && (
+              <div className="flex items-start gap-2 bg-error/10 border border-error/30 rounded-lg p-3 text-error text-xs">
+                <TriangleAlert className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{aiError}</span>
+              </div>
+            )}
+
+            {aiGeneratedQuery && (
+              <div className="flex flex-col gap-2">
+                <label className="text-[11px] font-semibold text-muted uppercase tracking-wider">
+                  Query gerada:
+                </label>
+                <div className="relative bg-sunken border border-default dark:border-strong rounded-lg p-3 text-[12px] font-mono text-heading wrap-break-words">
+                  {aiGeneratedQuery}
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(aiGeneratedQuery);
+                        setCopiedGenerated(true);
+                        setTimeout(() => setCopiedGenerated(false), 2000);
+                      } catch {}
+                    }}
+                    className="px-3 py-1.5 rounded-md text-xs font-medium text-muted hover:text-heading flex items-center gap-1.5 transition-colors"
+                  >
+                    {copiedGenerated ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Copiado
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copiar
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleApplyGenerated}
+                    className="px-4 py-2 rounded-lg text-xs font-medium bg-brand text-brand-foreground hover:opacity-90 flex items-center gap-1.5 transition-opacity"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Usar esta query
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

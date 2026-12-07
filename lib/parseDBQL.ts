@@ -1,21 +1,42 @@
-import type { MongoFilter, DBQLTerm } from '@/types/dbql';
+import type { MongoFilter, DBQLTerm } from "@/types/dbql";
+
+const DBQL_FIELD_ALIASES: Record<string, string> = {
+  repo: "repository",
+  proj: "project",
+  sev: "severity",
+  scan: "scanId",
+};
+
+function normalizeDbqlField(key: string): string {
+  const mapped = DBQL_FIELD_ALIASES[key] ?? key;
+  // Bloqueia chaves com prefixo `$` para prevenir operator injection
+  if (mapped.startsWith("$") || mapped.includes(".$")) {
+    return "_blockedField";
+  }
+  return mapped;
+}
 
 export function buildMongoCondition(term: DBQLTerm): MongoFilter {
-  const { key, value, isNot } = term;
+  const { value, isNot } = term;
+  const key = normalizeDbqlField(term.key);
   const condition: MongoFilter = {};
 
   // Converte valores para tipos adequados
   let parsedValue: any = value;
-  if (value === 'true') parsedValue = true;
-  else if (value === 'false') parsedValue = false;
-  else if (!isNaN(Number(value)) && value.trim() !== '') parsedValue = Number(value);
+  if (value === "true") parsedValue = true;
+  else if (value === "false") parsedValue = false;
+  else if (!isNaN(Number(value)) && value.trim() !== "")
+    parsedValue = Number(value);
 
   // Se houver wildcard, usa regex
-  if (typeof parsedValue === 'string' && parsedValue.includes('*')) {
-    const escaped = parsedValue.replace(/([.+?^${}()|[\]\\])/g, '\\$1').replace(/\*/g, '.*');
+  if (typeof parsedValue === "string" && parsedValue.includes("*")) {
+    const escaped = parsedValue
+      .replace(/([.+?^${}()|[\]\\])/g, "\\$1")
+      .replace(/\*/g, ".*");
     const regexPattern = `^${escaped}$`;
-    if (isNot) condition[key] = { $not: { $regex: regexPattern, $options: 'i' } } as any;
-    else condition[key] = { $regex: regexPattern, $options: 'i' } as any;
+    if (isNot)
+      condition[key] = { $not: { $regex: regexPattern, $options: "i" } } as any;
+    else condition[key] = { $regex: regexPattern, $options: "i" } as any;
   } else {
     if (isNot) condition[key] = { $ne: parsedValue } as any;
     else condition[key] = parsedValue;
@@ -32,9 +53,14 @@ export function negateExpression(expr: MongoFilter): MongoFilter {
   if (keys.length === 1) {
     const field = keys[0];
     const val = expr[field];
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
+    if (val && typeof val === "object" && !Array.isArray(val)) {
       const objVal = val as Record<string, unknown>;
-      if (objVal.$regex) return { [field]: { $not: { $regex: objVal.$regex, $options: objVal.$options || 'i' } } } as any;
+      if (objVal.$regex)
+        return {
+          [field]: {
+            $not: { $regex: objVal.$regex, $options: objVal.$options || "i" },
+          },
+        } as any;
       if (objVal.$ne !== undefined) return { [field]: objVal.$ne } as any;
     } else {
       return { [field]: { $ne: val } } as any;
@@ -66,11 +92,15 @@ export function parseDBQL(queryString: string): MongoFilter | null {
     // Separa parênteses grudados em tokens
     const expanded: string[] = [];
     for (const t of tokens) {
-      if (t !== ')' && t.endsWith(')')) {
+      if (t !== ")" && t.endsWith(")")) {
         let clean = t;
         const closing: string[] = [];
-        while (clean.endsWith(')') && clean.length > 1 && !clean.endsWith('"')) {
-          closing.unshift(')');
+        while (
+          clean.endsWith(")") &&
+          clean.length > 1 &&
+          !clean.endsWith('"')
+        ) {
+          closing.unshift(")");
           clean = clean.slice(0, -1);
         }
         if (closing.length > 0) {
@@ -93,7 +123,7 @@ export function parseDBQL(queryString: string): MongoFilter | null {
     let left = parseAnd();
     while (tokenIndex < tokens.length) {
       const op = tokens[tokenIndex]?.toUpperCase();
-      if (op !== 'OR') break;
+      if (op !== "OR") break;
       tokenIndex++;
       const right = parseAnd();
       left = { $or: [left, right] };
@@ -105,7 +135,7 @@ export function parseDBQL(queryString: string): MongoFilter | null {
     let left = parseTerm();
     while (tokenIndex < tokens.length) {
       const op = tokens[tokenIndex]?.toUpperCase();
-      if (op !== 'AND') break;
+      if (op !== "AND") break;
       tokenIndex++;
       const right = parseTerm();
       left = { $and: [left, right] };
@@ -117,14 +147,14 @@ export function parseDBQL(queryString: string): MongoFilter | null {
     if (tokenIndex >= tokens.length) return {};
     const token = tokens[tokenIndex];
 
-    if (token === '(') {
+    if (token === "(") {
       tokenIndex++;
       const expr = parseOr();
-      if (tokens[tokenIndex] === ')') tokenIndex++;
+      if (tokens[tokenIndex] === ")") tokenIndex++;
       return expr;
     }
 
-    if (token === '!' || token?.toUpperCase() === 'NOT') {
+    if (token === "!" || token?.toUpperCase() === "NOT") {
       tokenIndex++;
       return negateExpression(parseTerm());
     }
@@ -133,12 +163,12 @@ export function parseDBQL(queryString: string): MongoFilter | null {
 
     // Captura campos com ponto e operadores de comparação
     const m = token?.match(
-      /^(!?)([a-zA-Z0-9_.]+)(>=|<=|>|<|!=|:|=)(?:"([^"]*)"|(\S+))$/
+      /^(!?)([a-zA-Z0-9_.]+)(>=|<=|>|<|!=|:|=)(?:"([^"]*)"|(\S+))$/,
     );
     if (m) {
-      const key = m[2];
+      const key = normalizeDbqlField(m[2]);
       const op = m[3];
-      const rawValue = m[4] ?? m[5] ?? '';
+      const rawValue = m[4] ?? m[5] ?? "";
       let value: any = rawValue;
 
       // Remove aspas se presente
@@ -147,39 +177,40 @@ export function parseDBQL(queryString: string): MongoFilter | null {
       }
 
       // Converte tipos
-      if (value === 'true') value = true;
-      else if (value === 'false') value = false;
-      else if (!isNaN(Number(value)) && value.trim() !== '') value = Number(value);
+      if (value === "true") value = true;
+      else if (value === "false") value = false;
+      else if (!isNaN(Number(value)) && value.trim() !== "")
+        value = Number(value);
 
-      const isNot = m[1] === '!';
+      const isNot = m[1] === "!";
 
       // Monta filtro conforme operador
       let condition: MongoFilter = {};
       switch (op) {
-        case ':':
-        case '=':
+        case ":":
+        case "=":
           condition = buildMongoCondition({ key, value: String(value), isNot });
           break;
-        case '!=':
+        case "!=":
           condition = { [key]: { $ne: value } } as any;
           if (isNot) condition = { [key]: value } as any; // !!dupla negação
           break;
-        case '>':
+        case ">":
           condition = { [key]: { $gt: value } } as any;
           break;
-        case '>=':
+        case ">=":
           condition = { [key]: { $gte: value } } as any;
           break;
-        case '<':
+        case "<":
           condition = { [key]: { $lt: value } } as any;
           break;
-        case '<=':
+        case "<=":
           condition = { [key]: { $lte: value } } as any;
           break;
       }
 
       // Aplica NOT se necessário
-      if (isNot && op !== ':') {
+      if (isNot && op !== ":") {
         return negateExpression(condition);
       }
       return condition;

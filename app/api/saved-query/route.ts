@@ -341,7 +341,10 @@ export async function GET(req: NextRequest) {
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/AuthError'
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
  *             example:
  *               error: Nome e Query são obrigatórios
  *       401:
@@ -357,11 +360,14 @@ export async function GET(req: NextRequest) {
  *             schema:
  *               $ref: '#/components/schemas/AuthError'
  *       500:
- *         description: Erro interno ao salvar (ex.: usuário não encontrado).
+ *         description: "Erro interno ao salvar (ex.: usuário não encontrado)."
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/AuthError'
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
  *             example:
  *               error: Erro ao salvar query
  */
@@ -390,34 +396,47 @@ export async function POST(req: NextRequest) {
     const user = await User.findBySub(userSub);
     if (!user) throw new Error("[Saved-queries] ON Save: User Not Found");
 
-    // Reaproveita a temporária do usuário, se existir
+    // Reaproveita a temporária do usuário, se existir".
     const tempQuery = await SavedQuery.findTemporary(
       tenantObjectId.toString(),
       userSub,
     );
 
-    if (tempQuery || body.visibility === "temporary") {
-      // findOneAndUpdate NÃO revalida o documento inteiro, só os campos
-      // que você tocar. Assim, dados legados sem `userId` não derrubam o save.
-      const updated = await SavedQuery.findOneAndUpdate(
-        { _id: tempQuery._id },
-        {
-          $set: {
-            name,
-            queryString,
-            context,
-            visibility,
-            // backfill defensivo — se o doc é legado, preenche agora
-            userId: user._id,
-            sub: userSub,
+    // 🔥 Só reaproveita quando o request É para temporary.
+    if (visibility === "temporary") {
+      if (tempQuery) {
+        const updated = await SavedQuery.findOneAndUpdate(
+          { _id: tempQuery._id },
+          {
+            $set: {
+              name,
+              queryString,
+              context,
+              visibility, // "temporary"
+              userId: user._id,
+              sub: userSub,
+            },
           },
-        },
-        { new: true },
-      );
+          { new: true },
+        );
+        return NextResponse.json(updated, { status: 201 });
+      }
 
-      return NextResponse.json(updated, { status: 201 });
+      // 🔥 Não existe temp ainda → CRIA uma nova.
+      //    Antes esse caminho era impossível: caía no findOneAndUpdate(null).
+      const createdTemp = await SavedQuery.create({
+        name,
+        queryString,
+        context,
+        visibility: "temporary",
+        tenantId: tenantObjectId,
+        sub: userSub,
+        userId: user._id,
+      });
+      return NextResponse.json(createdTemp, { status: 201 });
     }
 
+    // Criação normal (private / shared / public)
     const created = await SavedQuery.create({
       name,
       queryString,
@@ -502,7 +521,10 @@ export async function POST(req: NextRequest) {
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/AuthError'
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
  *       401:
  *         description: Sessão ausente ou inválida.
  *         content:
@@ -514,7 +536,10 @@ export async function POST(req: NextRequest) {
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/AuthError'
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
  *       423:
  *         description: Sessão válida, mas usuário sem tenant associado.
  *         content:
@@ -526,7 +551,10 @@ export async function POST(req: NextRequest) {
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/AuthError'
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
  */
 export async function PUT(req: NextRequest) {
   try {
@@ -648,7 +676,10 @@ export async function PUT(req: NextRequest) {
  *         content:
  *           application/json:
  *             schema:
- *               $ref: '#/components/schemas/AuthError'
+ *               type: object
+ *               properties:
+ *                 error:
+ *                   type: string
  *             example:
  *               error: ID inválido
  *       401:

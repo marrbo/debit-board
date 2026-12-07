@@ -6,6 +6,7 @@ import { Observation } from "@/models/Observation";
 import type { PipelineStage } from "mongoose";
 import { User } from "@/models/User";
 import { requireSession } from "@/lib/api-auth";
+import { toObjectId } from "@/lib/mongo-id";
 
 // Mapeamento de aliases para campos reais
 const FIELD_MAP: Record<string, string> = {
@@ -34,7 +35,7 @@ export async function GET(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
 
-  const tenantId = auth.user.tenantId;
+  const tenantId = toObjectId(auth.user.tenantId);
   const { searchParams } = new URL(req.url);
   const fieldRaw = searchParams.get("field");
   const query = searchParams.get("query") || "";

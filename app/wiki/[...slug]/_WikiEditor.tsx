@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import MarkdownRenderer from "@/components/MarkdownRenderer";
+import MarkdownEditor from "@/components/MarkdownEditor";
 
 interface WikiEditorProps {
   slug: string;
@@ -15,7 +15,8 @@ export default function WikiEditor({ slug, initialContent }: WikiEditorProps) {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSave = async () => {
+  const handleSave = useCallback(async () => {
+    if (saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -40,50 +41,55 @@ export default function WikiEditor({ slug, initialContent }: WikiEditorProps) {
       setError((err as Error).message);
       setSaving(false);
     }
-  };
+  }, [content, router, saving, slug]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        handleSave();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleSave]);
 
   return (
-    <div className="h-full flex flex-col bg-zinc-50 dark:bg-zinc-900">
-      <div className="h-14 border-b bg-white dark:bg-zinc-800 px-6 flex items-center justify-between shrink-0">
-        <h2 className="text-sm px-2 font-medium text-zinc-500">
-          Editando:{" "}
-          <span className="text-zinc-900 dark:text-white">{slug}</span>
+    <div className="relative h-full flex flex-col bg-page">
+      <div className="h-14 border-b border-default bg-elevated px-6 flex items-center justify-between shrink-0">
+        <h2 className="text-sm px-2 font-medium text-muted">
+          Editando: <span className="text-heading font-semibold">{slug}</span>
         </h2>
         <div className="flex gap-3">
           <button
+            type="button"
             onClick={() => router.back()}
-            className="inline-flex items-center gap-1.5 border border-default dark:border-strong text-heading dark:text-heading px-3 py-1.5 rounded-lg text-xs font-medium transition-colors"
+            className="btn-secondary"
           >
             Cancelar
           </button>
           <button
+            type="button"
             onClick={handleSave}
             disabled={saving}
-            className="inline-flex items-center gap-1.5 border border-brand text-brand px-3 py-1.5 rounded-lg text-xs font-medium transition-colors disabled:opacity-40"
+            className="btn-primary disabled:opacity-40"
           >
             {saving ? "Salvando..." : "Salvar"}
           </button>
         </div>
       </div>
 
-      <div className="flex flex-1 overflow-hidden px-2">
-        <div className="w-1/2 border-r border-zinc-200 dark:border-zinc-700 flex flex-col bg-[#fafafa] dark:bg-[#1e1e1e]">
-          <textarea
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            className="flex-1 w-full p-6 bg-transparent resize-none outline-none font-mono text-sm leading-relaxed text-zinc-800 dark:text-zinc-200"
-            spellCheck={false}
-          />
-        </div>
-        <div className="w-1/2 overflow-y-auto p-8 bg-white dark:bg-zinc-900">
-          <div className="prose prose-sm dark:prose-invert max-w-none">
-            <MarkdownRenderer content={content} />
-          </div>
-        </div>
+      <div className="flex-1 min-h-0 p-4 flex flex-col">
+        <MarkdownEditor
+          value={content}
+          onChange={setContent}
+          disabled={saving}
+          className="flex-1 min-h-0"
+        />
       </div>
 
       {error && (
-        <div className="absolute bottom-4 right-4 bg-red-500/10 border border-red-500/30 text-red-500 px-4 py-2 rounded-lg text-sm shadow-sm">
+        <div className="absolute bottom-6 right-6 bg-error-50 dark:bg-error-500/15 border border-error/30 text-error px-4 py-2 rounded-lg text-sm shadow-md">
           {error}
         </div>
       )}

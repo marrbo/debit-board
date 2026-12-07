@@ -4,6 +4,7 @@ import type { ITenant } from '@/types/ITenant';
 import mongoose, { Schema, type Model } from 'mongoose';
 
 export const azureSettings: IAzureSettings = {
+    deploymentType: 'server',
     instanceUrl: 'https://example.com',
     azureCollection: 'defaultCollection',
     pat: 'pat',

@@ -2,6 +2,7 @@
 "use client";
 
 import type { SearchItem } from "@/lib/types";
+import { buildAzureRepoWebUrl } from "@/lib/azure-url";
 import { groupBy, calculateTotalHits } from "@/lib/utils";
 import {
   FileCode,
@@ -75,10 +76,17 @@ function FileRow({
     path,
     hitCount,
   } = item;
-  const instanceUrl = azureSettings?.instanceUrl || "";
-  const azureCollection =
-    azureSettings?.azureCollection || collection || "DefaultCollection";
-  const azureUrl = `${instanceUrl}/tfs/${azureCollection}/${project}/_git/${repository}?path=${path}&_a=contents`;
+  const azureUrl = buildAzureRepoWebUrl(
+    {
+      deploymentType: azureSettings?.deploymentType,
+      instanceUrl: azureSettings?.instanceUrl || "",
+      azureCollection:
+        azureSettings?.azureCollection || collection || "DefaultCollection",
+    },
+    project,
+    repository,
+    path,
+  );
 
   return (
     <div className="bg-surface dark:bg-surface hover:bg-[#F2F2F7] dark:hover:bg-[#2C2C2E] border border-default dark:border-strong/80 rounded-lg p-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3 transition-colors group shadow-sm hover:drop-shadow-lg dark:shadow-none">

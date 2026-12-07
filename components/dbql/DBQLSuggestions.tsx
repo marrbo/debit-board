@@ -19,7 +19,6 @@ export default function DBQLSuggestions({
 }: DBQLSuggestionsProps) {
   const dropdownRef = useRef<HTMLDivElement>(null);
 
-  // Fecha o popup ao clicar fora dele
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (
@@ -40,9 +39,14 @@ export default function DBQLSuggestions({
   return (
     <div
       ref={dropdownRef}
-      className="absolute left-0 top-full mt-1 w-full sm:w-auto min-w-[250px] max-w-full bg-white dark:bg-[#2C2C2E] border border-default dark:border-strong rounded-lg shadow-sm hover:drop-shadow-lg z-50 overflow-hidden"
+      // 🔥 z-[999] para não competir com z-50 de outros overlays.
+      // 🔥 shadow-md (box-shadow) em vez de hover:drop-shadow-lg
+      //    (filter), que aplicava sombra no TEXTO das sugestões.
+      // 🔥 bg-elevated e border-default (aliases criados no globals.css)
+      //    garantem contraste correto nos dois temas.
+      className="absolute left-0 top-full mt-1 w-full sm:w-auto min-w-62.5 max-w-full bg-elevated border border-default dark:border-strong rounded-lg shadow-md z-999 overflow-hidden"
     >
-      <div className="px-3 py-2 border-b border-default dark:border-strong bg-apple-border-light/10 dark:bg-black/10">
+      <div className="px-3 py-2 border-b border-default dark:border-strong bg-surface/60 dark:bg-black/20">
         <span className="text-[10px] font-semibold text-muted uppercase tracking-wider">
           Sugestões para:{" "}
           <span className="text-brand lowercase">{activeField}</span>
@@ -54,7 +58,7 @@ export default function DBQLSuggestions({
             <button
               type="button"
               onClick={() => onSelect(suggestion)}
-              className="w-full text-left px-3 py-2 text-xs text-heading dark:text-heading hover:bg-brand/10 hover:text-brand transition-colors truncate"
+              className="w-full text-left px-3 py-2 text-xs text-heading hover:bg-brand/10 hover:text-brand transition-colors truncate"
             >
               {suggestion}
             </button>

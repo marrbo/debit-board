@@ -3,6 +3,7 @@
 # devcontainer
 .devcontainer/dev_node_modules/
 .vscode/.debug/
+realm.json
 
 *.pem
 
@@ -11,7 +12,8 @@
 /.pnp
 .pnp.js
 
-#dump
+#dump & backups
+backups/
 dumps/
 
 # testing
@@ -36,6 +38,7 @@ yarn-error.log*
 # local env files
 .env*.local
 .env.docker
+.env.docker
 .env
 
 # vercel
@@ -51,3 +54,5 @@ certificates
 .env.local
 .env.production.local
 .devcontainer/env.development.local
+.docker/keycloak/realm.json
+.gitignore

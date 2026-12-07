@@ -1,3 +1,4 @@
+//proxy.ts
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { getToken } from "next-auth/jwt";
@@ -189,6 +190,6 @@ export async function proxy(request: NextRequest) {
 // ---------------------------------------------------------------------------
 export const config = {
   matcher: [
-    "/((?!api/auth|api/cron|api/webhooks|api/openapi\\.json|_next/static|_next/image|favicon.ico|login).*)",
+    "/((?!api/auth|api/cron|api/webhooks|api/openapi\\.json|_next/static|_next/image|favicon.ico|favicon.svg|login).*)",
   ],
 };

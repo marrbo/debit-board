@@ -1,3 +1,4 @@
+// app/api/admin/impersonate/consume/route.ts
 import { type NextRequest, NextResponse } from "next/server";
 import { jwtVerify } from "jose";
 
@@ -18,7 +19,7 @@ export async function GET(req: NextRequest) {
     if (payload.type !== "impersonation") throw new Error("Invalid token");
 
     const isProd = process.env.NODE_ENV === "production";
-    const res = NextResponse.redirect(new URL("/stats", req.url));
+    const res = NextResponse.redirect(new URL("/", req.url));
 
     res.cookies.set("impersonating_user", String(payload.sub), {
       httpOnly: true,

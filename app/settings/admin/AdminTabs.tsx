@@ -1,8 +1,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import Link from "next/link";
-import { Pencil, Trash2, Plus, X, Contact, Settings } from "lucide-react";
+import { Pencil, Trash2, Plus, X, Contact } from "lucide-react";
 import {
   createTenant,
   updateTenant,
@@ -243,14 +242,6 @@ export default function AdminTabs({
                         </button>
                       </td>
                       <td className="p-4 text-right flex items-center justify-end gap-2">
-                        <Link
-                          href={`/settings/admin/tenants/${t.uuid}/azure-settings`}
-                          className="text-brand hover:text-brand/80 transition-colors"
-                          title="Configurações do Azure"
-                        >
-                          <Settings className="w-4 h-4" />
-                        </Link>
-
                         <button
                           onClick={() => setEditingTenant(t)}
                           className="text-brand hover:text-brand/80 transition-colors"

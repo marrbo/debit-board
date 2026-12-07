@@ -1,0 +1,28 @@
+# ==========================================
+# Estágio 1: Build (Compilação)
+# ==========================================
+FROM cgr.dev/chainguard/node:latest-dev AS builder
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY . .
+
+# O esbuild empacota TUDO, inclusive o driver do mongodb.
+# Não usamos mais --external:mongodb, pois a imagem final é distroless e não terá node_modules.
+RUN npx esbuild worker/dast-worker.ts --bundle --platform=node --target=node20 --outfile=dist/dast-worker.js
+
+# ==========================================
+# Estágio 2: Runtime (Produção)
+# ==========================================
+FROM cgr.dev/chainguard/node:latest-slim
+
+WORKDIR /app
+
+# Copia o arquivo compilado
+COPY --from=builder /app/dist/dast-worker.js ./dast-worker.js
+
+# Força o ENTRYPOINT exato, ignorando qualquer CMD herdado da imagem base.
+ENTRYPOINT ["node", "dast-worker.js"]

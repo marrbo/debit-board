@@ -45,6 +45,14 @@ interface Message {
   content: string;
 }
 
+export interface AIChatFilters {
+  teamId?: string;
+  q?: string;
+  range?: string;
+  from?: string;
+  to?: string;
+}
+
 interface AIChatModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -53,6 +61,7 @@ interface AIChatModalProps {
   teamName?: string;
   projectName?: string;
   repositoryName?: string;
+  filters?: AIChatFilters;
 }
 
 export default function AIChatModal({
@@ -63,6 +72,7 @@ export default function AIChatModal({
   teamName,
   projectName,
   repositoryName,
+  filters,
 }: AIChatModalProps) {
   const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState("");
@@ -108,17 +118,17 @@ export default function AIChatModal({
       "speechSynthesis" in window
     ) {
       window.speechSynthesis.cancel();
-      setSpeakingIndex(null);
+      queueMicrotask(() => setSpeakingIndex(null));
     }
   }, [isOpen]);
 
   useEffect(() => {
-    if (!isStreaming) {
-      setThinkTick(0);
-      return;
-    }
+    if (!isStreaming) return;
     const id = setInterval(() => setThinkTick((t) => t + 1), 700);
-    return () => clearInterval(id);
+    return () => {
+      clearInterval(id);
+      setThinkTick(0);
+    };
   }, [isStreaming]);
 
   const ThinkingIcon = THINKING_ICONS[thinkTick % THINKING_ICONS.length];
@@ -230,6 +240,7 @@ export default function AIChatModal({
           teamName,
           projectName,
           repositoryName,
+          filters,
           history,
         }),
         signal: controller.signal,
@@ -254,6 +265,7 @@ export default function AIChatModal({
     teamName,
     projectName,
     repositoryName,
+    filters,
     messages,
     appendToLast,
   ]);
@@ -365,9 +377,9 @@ export default function AIChatModal({
               <div key={i} className="flex gap-3 items-start">
                 <div className="w-6 h-6 shrink-0 rounded-full flex items-center justify-center bg-brand/10 mt-0.5">
                   {isStreaming && isLastAssistant ? (
-                    <ThinkingIcon className="w-3.5 h-3.5 text-brand" />
+                    <ThinkingIcon className="w-5 h-5 mt-6 text-brand" />
                   ) : (
-                    <Bot className="w-3.5 h-3.5 text-brand" />
+                    <Bot className="w-5 h-5 mt-6 text-brand" />
                   )}
                 </div>
 
@@ -375,7 +387,7 @@ export default function AIChatModal({
                   <div className="rounded-lg px-4 py-3 bg-surface text-body border border-default/50">
                     {isThinking ? (
                       <span className="inline-flex items-center gap-1.5 text-xs text-muted">
-                        <ThinkingIcon className="w-3 h-3 text-brand" />
+                        {/* <ThinkingIcon className="w-3 h-3 text-brand" /> */}
                         Pensando…
                       </span>
                     ) : (

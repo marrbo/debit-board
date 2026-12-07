@@ -1,9 +1,11 @@
 import { withSentryConfig } from "@sentry/nextjs/config";
 import { codecovWebpackPlugin } from "@codecov/webpack-plugin";
-import { createRequire } from "module";
+import path from "path";
+import { fileURLToPath } from "url";
+import pkg from "./package.json" with { type: "json" };
 
-const require = createRequire(import.meta.url);
-const pkg = require("./package.json");
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 const isCI = Boolean(process.env.CI);
 const hasCodecov = Boolean(process.env.CODECOV_TOKEN);
@@ -21,15 +23,15 @@ const deploymentId = sanitizeDeploymentId(`v${pkg.version || "0.0.0"}`);
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   deploymentId,
-
   reactStrictMode: true,
   poweredByHeader: false,
   output: "standalone",
 
-  // ✅ Next 15+: pacotes que NÃO devem passar pelo bundler no server.
-  //    mongoose/mongodb usam binários nativos e dependem de módulos Node
-  //    que quebram quando empacotados. Antes, isso vivia em
-  //    `experimental.serverComponentsExternalPackages` — depreciado.
+  // ✅ Resolve o aviso do Turbopack sobre o package-lock.json fora do repositório
+  turbopack: {
+    root: __dirname,
+  },
+
   serverExternalPackages: [
     "mongoose",
     "mongodb",
@@ -37,12 +39,10 @@ const nextConfig = {
     "nextjs-auto-swagger-gen",
   ],
 
-  experimental: {
-    // HMR cache do React Server Components causava o bug dos source maps
-    // duplicados no DevTools (chunks velhos apontando para /app e novos
-    // para /src). Desligar elimina o cache entre recompilações.
-    serverComponentsHmrCache: false,
+  allowedDevOrigins: ["dev.debitboard.com"],
 
+  experimental: {
+    // ❌ Removido: serverComponentsHmrCache (causa erro no Next 16)
     optimizePackageImports: [
       "lucide-react",
       "@chakra-ui/react",
@@ -50,10 +50,12 @@ const nextConfig = {
     ],
   },
 
-  async headers() {
-    if (process.env.NODE_ENV !== "production") return [];
-    return [
-      {
+  // ✅ CORREÇÃO: Função headers reescrita para garantir que SEMPRE retorne um array
+  headers() {
+    const result = [];
+
+    if (process.env.NODE_ENV === "production") {
+      result.push({
         source: "/_next/static/:path*",
         headers: [
           {
@@ -61,35 +63,31 @@ const nextConfig = {
             value: "public, max-age=31536000, immutable",
           },
         ],
-      },
-    ];
+      });
+    }
+
+    return result;
   },
 
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "ui-avatars.com" },
       { protocol: "https", hostname: "dev.azure.com" },
+      { protocol: "https", hostname: "ui-avatars.com" },
+      { protocol: "https", hostname: "dev.azure.com" },
     ],
   },
 
   webpack: (config, { dev }) => {
-    // Não sobrescreve devtool — o Next já escolhe `eval-source-map` em dev
-    // e um mapa de produção adequado em build.
     if (dev) {
-      // 🔥 Troca `eval-source-map` (embutido em eval) por `source-map`
-      //    (arquivo .map separado). Custa ~30% mais lento no rebuild,
-      //    mas é o ÚNICO devtool que o VSCode consegue mapear sem falhas.
       config.devtool = "source-map";
     }
 
-    // Em produção, cache em memória (evita ~GB de .cache em monorepos
-    // dentro do Docker).
     if (!dev && config.cache) {
+      config.cache = Object.freeze({ type: "memory" });
       config.cache = Object.freeze({ type: "memory" });
     }
 
-    // Codecov só roda em CI. Em dev, `bundle analysis` e `upload`
-    // adicionam latência a cada HMR sem trazer benefício.
     if (!dev && hasCodecov) {
       config.plugins.push(
         codecovWebpackPlugin({
@@ -108,19 +106,10 @@ const nextConfig = {
 export default withSentryConfig(nextConfig, {
   org: "marrbotecnologia",
   project: "debit-board",
-
-  // Silencia em dev, mostra upload de source maps em CI.
   silent: !isCI,
-
-  // ⚠️ '/monitoring' é uma página real da sua app. O Sentry interceptava
-  //    essa rota e quebrava a página. '/__sentry' não colide com nada.
   tunnelRoute: "/__sentry",
-
-  // Upload completo de source maps custa tempo de build. Só em CI.
   widenClientFileUpload: isCI,
-
   telemetry: false,
-
   webpack: {
     treeshake: {
       removeDebugLogging: true,

@@ -6,9 +6,11 @@ import { getServerSessionIds } from "@/lib/session-server";
 import { handleGenericGet } from "@/lib/api-handler";
 import type { PipelineStage } from "mongoose";
 import mongoose from "mongoose";
-import { requireAdmin } from "@/lib/api-auth";
+
 import { toObjectId, toObjectIds } from "@/lib/mongo-id";
 import * as Sentry from "@sentry/nextjs";
+import { requireRole } from "@/lib/api-auth";
+import { ensureGlobalTeam } from "@/lib/tenant";
 
 /**
  * Lista recursos do endpoint /api/teams.
@@ -27,6 +29,13 @@ export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const includeGlobal = searchParams.get("includeGlobal") !== "false";
   const isAll = searchParams.get("all") === "true";
+
+  const { tenantId } = await getServerSessionIds().catch(() => ({
+    tenantId: null,
+  }));
+  if (tenantId) {
+    await ensureGlobalTeam(tenantId).catch(() => {});
+  }
 
   const additionalMatch: Record<string, unknown> = {};
   if (!includeGlobal) {
@@ -140,7 +149,7 @@ export const dynamic = "force-dynamic";
 export async function DELETE(req: NextRequest) {
   try {
     // 🔒 Regra: apenas admin pode excluir times
-    const auth = await requireAdmin();
+    const auth = await requireRole(["admin"]);
     if (auth.ok === false) return auth.response;
 
     const tenantObjectId = toObjectId(auth.user.tenantId);

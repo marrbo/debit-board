@@ -1,8 +1,14 @@
 // components/DataTable.tsx
 "use client";
 
-import { useState, useEffect, useMemo, useRef, useLayoutEffect } from "react";
-import type { Types } from "mongoose";
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useRef,
+  useLayoutEffect,
+  useSyncExternalStore,
+} from "react";
 import {
   LoaderCircle,
   Trash2,
@@ -14,6 +20,7 @@ import { FaFileExcel, FaFilePdf } from "react-icons/fa";
 import { exportTableToPDF } from "./exportPDF";
 import { exportTableToExcel } from "./exportExcel";
 import { TableToolbar, TablePagination } from "../PaginationInfo";
+import type { Types } from "mongoose";
 
 // ============================================================
 // Tipos
@@ -94,13 +101,18 @@ export interface ExportFilters {
 }
 
 export interface DataTableProps<T> {
-  endpoint: string;
+  data?: T[];
+  endpoint?: string;
   columns: Column<T | any>[];
   defaultSort?: { field: string; order: "asc" | "desc" };
   defaultLimit?: number;
   projectId?: string;
   teamId?: string;
   refreshKey?: number;
+  /** Atualiza os dados silenciosamente em background sem exibir skeleton/blur. */
+  silentRefreshKey?: number;
+  /** Callback opcional chamado com o JSON bruto retornado pelo endpoint. */
+  onDataLoaded?: (payload: any) => void;
   onRowClick?: (item: T) => void;
   selectable?: boolean;
   rowSelectable?: (item: T) => boolean;
@@ -119,7 +131,13 @@ export interface DataTableProps<T> {
   variant?: "table" | "cards";
   renderCard?: (item: T, extraData?: Record<string, any>) => React.ReactNode;
   extraData?: Record<string, any>;
-  searchQuery?: string;
+  searchDbqlId?: string;
+  /** Preset de range. Ignorado quando `rangeFrom` + `rangeTo` são passados. */
+  range?: string;
+  /** ISO. Deve vir com `rangeTo`. */
+  rangeFrom?: string;
+  /** ISO. Deve vir com `rangeFrom`. */
+  rangeTo?: string;
   filterColumn?: string | null;
   filterValue?: string;
   filterFunction?: (item: T) => boolean;
@@ -201,13 +219,16 @@ function SkeletonTable({
 // Componente principal
 // ============================================================
 export function DataTable<T extends { _id: string | Types.ObjectId }>({
-  endpoint,
+  data: localData,
+  endpoint = "",
   columns,
   defaultSort = { field: "createdAt", order: "desc" },
   defaultLimit = 10,
   projectId,
   teamId,
   refreshKey = 0,
+  silentRefreshKey = 0,
+  onDataLoaded,
   onRowClick,
   selectable = false,
   rowSelectable,
@@ -224,15 +245,23 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
   renderCard,
   extraData,
   onSelectionChange,
-  searchQuery = "",
+  searchDbqlId = "",
+  range,
+  rangeFrom,
+  rangeTo,
   filterColumn = null,
   filterValue = "",
   filterFunction,
   storageKey,
 }: DataTableProps<T>) {
-  const [data, setData] = useState<T[]>([]);
-  const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [fetchedData, setFetchedData] = useState<T[]>([]);
+  const [fetchedTotal, setFetchedTotal] = useState(0);
+  const [fetchedLoading, setFetchedLoading] = useState(
+    Boolean(!localData && endpoint),
+  );
+  const data = localData ?? fetchedData;
+  const total = localData ? localData.length : fetchedTotal;
+  const loading = localData ? false : fetchedLoading;
   const [page, setPage] = useState(1);
   const [limit, setLimit] = useState(defaultLimit);
   const [sortField, setSortField] = useState<string | null>(defaultSort.field);
@@ -240,31 +269,57 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
     defaultSort.order,
   );
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectAll, setSelectAll] = useState(false);
+  const [_, setSelectAll] = useState(false);
   const theadRef = useRef<HTMLTableSectionElement>(null);
   const [headerHeight, setHeaderHeight] = useState(0);
+  const isClientFiltering = Boolean(!localData && endpoint && filterValue);
+  const fetchPage = isClientFiltering ? 1 : page;
+  const fetchLimit = isClientFiltering ? 0 : limit;
+  const prevFilterRef = useRef({ filterValue, filterColumn });
+
+  useEffect(() => {
+    if (
+      prevFilterRef.current.filterValue !== filterValue ||
+      prevFilterRef.current.filterColumn !== filterColumn
+    ) {
+      prevFilterRef.current = { filterValue, filterColumn };
+      setPage(1);
+    }
+  }, [filterValue, filterColumn]);
+  const prevSilentRefreshRef = useRef(silentRefreshKey);
+  const hasLoadedOnceRef = useRef(false);
+  const onDataLoadedRef = useRef(onDataLoaded);
+  useEffect(() => {
+    onDataLoadedRef.current = onDataLoaded;
+  }, [onDataLoaded]);
 
   // ============================================================
   // View mode (tabela ↔ cards)
   // ============================================================
-  const [currentVariant, setCurrentVariant] = useState<"table" | "cards">(
-    variant,
-  );
   const viewModeKey = storageKey ?? `datatable:viewMode:${endpoint}`;
-
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(viewModeKey);
-      if (stored === "table" || stored === "cards") {
-        setCurrentVariant(stored);
+  const [overrideVariant, setOverrideVariant] = useState<
+    "table" | "cards" | null
+  >(null);
+  const storedVariant = useSyncExternalStore(
+    (cb) => {
+      if (typeof window === "undefined") return () => {};
+      window.addEventListener("storage", cb);
+      return () => window.removeEventListener("storage", cb);
+    },
+    () => {
+      try {
+        const stored = window.localStorage.getItem(viewModeKey);
+        return stored === "table" || stored === "cards" ? stored : null;
+      } catch {
+        return null;
       }
-    } catch {
-      // localStorage indisponível — ignora
-    }
-  }, [viewModeKey]);
+    },
+    () => null,
+  );
+  const currentVariant = overrideVariant ?? storedVariant ?? variant;
 
   const handleViewModeChange = (mode: "table" | "cards") => {
-    setCurrentVariant(mode);
+    setOverrideVariant(mode);
     try {
       window.localStorage.setItem(viewModeKey, mode);
     } catch {
@@ -323,7 +378,6 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       const idsToAdd = selectableItems.map((item) => toIdString(item._id));
       setSelectedIds((prev) => Array.from(new Set([...prev, ...idsToAdd])));
     }
-    setSelectAll(!selectAll);
   };
 
   // ============================================================
@@ -363,22 +417,36 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
   // Fetch
   // ============================================================
   useEffect(() => {
-    let cancelled = false;
+    // 🔥 Se for modo local (dados passados via prop) ou sem endpoint, pula o fetch
+    if (localData || !endpoint) return;
 
+    const isSilentOnly =
+      silentRefreshKey !== prevSilentRefreshRef.current &&
+      hasLoadedOnceRef.current;
+    prevSilentRefreshRef.current = silentRefreshKey;
+
+    let cancelled = false;
     const loadData = async () => {
-      setLoading(true);
+      if (!isSilentOnly) setFetchedLoading(true);
       try {
         const params = new URLSearchParams({
-          page: String(page),
-          limit: String(limit),
+          ...(isClientFiltering
+            ? { all: "true" }
+            : { page: String(fetchPage), limit: String(fetchLimit) }),
           ...(projectId && { projectId }),
           ...(teamId && { teamId }),
+          ...(range && { range }),
         });
+        if (rangeFrom && rangeTo) {
+          params.set("from", rangeFrom);
+          params.set("to", rangeTo);
+        }
         if (sortField) params.set("sort", sortField);
         if (sortOrder) params.set("order", sortOrder);
-        if (searchQuery) params.set("q", searchQuery);
+        if (searchDbqlId) params.set("q", searchDbqlId);
 
-        const res = await fetch(buildEndpointUrl(endpoint, params));
+        const endpointURL = buildEndpointUrl(endpoint, params);
+        const res = await fetch(endpointURL);
         if (!res.ok) throw new Error("Erro ao buscar dados");
 
         const json = await res.json();
@@ -388,15 +456,19 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
           : (json.total ?? items.length);
 
         if (!cancelled) {
-          setData(items);
-          setTotal(totalItems);
+          hasLoadedOnceRef.current = true;
+          setFetchedData(items);
+          setFetchedTotal(totalItems);
+          onDataLoadedRef.current?.(json);
 
-          const calculatedTotalPages = Math.max(
-            1,
-            Math.ceil(totalItems / limit),
-          );
-          if (page > calculatedTotalPages) {
-            setPage(calculatedTotalPages);
+          if (!isClientFiltering) {
+            const calculatedTotalPages = Math.max(
+              1,
+              Math.ceil(totalItems / fetchLimit),
+            );
+            if (fetchPage > calculatedTotalPages) {
+              setPage(calculatedTotalPages);
+            }
           }
 
           const newIds = items.map((item) => toIdString(item._id));
@@ -405,7 +477,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       } catch (error) {
         if (!cancelled) console.error(error);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) setFetchedLoading(false);
       }
     };
 
@@ -414,15 +486,21 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       cancelled = true;
     };
   }, [
+    localData,
     endpoint,
-    page,
-    limit,
+    isClientFiltering,
+    fetchPage,
+    fetchLimit,
     sortField,
     sortOrder,
     teamId,
-    searchQuery,
+    searchDbqlId,
+    range,
+    rangeFrom,
+    rangeTo,
     projectId,
     refreshKey,
+    silentRefreshKey,
   ]);
 
   // ============================================================
@@ -435,9 +513,14 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
         ...(projectId && { projectId }),
         ...(teamId && { teamId }),
       });
+      if (range) params.set("range", range);
+      if (rangeFrom && rangeTo) {
+        params.set("from", rangeFrom);
+        params.set("to", rangeTo);
+      }
       if (sortField) params.set("sort", sortField);
       if (sortOrder) params.set("order", sortOrder);
-      if (searchQuery) params.set("q", searchQuery);
+      if (searchDbqlId) params.set("q", searchDbqlId);
 
       const res = await fetch(buildEndpointUrl(endpoint, params));
       if (!res.ok) throw new Error("Falha ao buscar todos os dados");
@@ -458,6 +541,16 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       console.error("Erro ao buscar todos os dados para exportação:", error);
       return [];
     }
+    if (sortOrder === "asc") {
+      setSortOrder("desc");
+      return;
+    }
+    if (sortOrder === "desc") {
+      setSortField(null);
+      setSortOrder(null);
+      return;
+    }
+    setSortOrder("asc");
   };
 
   // ============================================================
@@ -662,7 +755,15 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
   // ============================================================
   // Estilos
   // ============================================================
-  const totalPages = Math.ceil(total / limit);
+  const effectiveTotal =
+    isClientFiltering || (localData && (filterValue || filterFunction))
+      ? filteredData.length
+      : total;
+  const totalPages = Math.max(1, Math.ceil(effectiveTotal / limit));
+  const safePage = Math.min(page, totalPages);
+  const displayedData = isClientFiltering
+    ? filteredData.slice((safePage - 1) * limit, safePage * limit)
+    : filteredData;
 
   const getCellStyle = (col: Column<T>): React.CSSProperties => {
     const style: React.CSSProperties = {};
@@ -685,8 +786,8 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
     return (
       <div className="space-y-3">
         <TableToolbar
-          currentPage={page}
-          totalItems={total}
+          currentPage={safePage}
+          totalItems={effectiveTotal}
           pageSize={limit}
           pageSizeOptions={[5, 10, 25, 50, 100]}
           onPageSizeChange={(newLimit) => {
@@ -717,12 +818,12 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
                   loading ? "blur-sm opacity-60" : ""
                 }`}
               >
-                {filteredData.length === 0 && !loading ? (
+                {displayedData.length === 0 && !loading ? (
                   <div className="col-span-full p-4 text-center text-muted">
                     Nenhum registro encontrado.
                   </div>
                 ) : (
-                  filteredData.map((item) => (
+                  displayedData.map((item) => (
                     <div
                       key={toIdString(item._id)}
                       onClick={() => onRowClick?.(item)}
@@ -747,7 +848,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
         </div>
 
         <TablePagination
-          currentPage={page}
+          currentPage={safePage}
           totalPages={totalPages}
           pageSize={limit}
           onPageChange={setPage}
@@ -770,8 +871,8 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
   return (
     <div className="space-y-3">
       <TableToolbar
-        currentPage={page}
-        totalItems={total}
+        currentPage={safePage}
+        totalItems={effectiveTotal}
         pageSize={limit}
         pageSizeOptions={[5, 10, 25, 50, 100]}
         onPageSizeChange={(newLimit) => {
@@ -794,7 +895,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
         >
           <thead
             ref={theadRef}
-            className="bg-elevated dark:bg-sunken text-subtle border-b border-sunken dark:border-page"
+            className="bg-elevated dark:bg-sunken text-heading dark:text-heading border-b border-sunken dark:border-page"
           >
             <tr>
               {selectable && (
@@ -847,8 +948,8 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
                           )
                         ) : (
                           col.sortable && (
-                            <span className="min-w-4 h-4 opacity-40 group-hover:opacity-100">
-                              <ListChevronsUpDown className="w-4 h-4 text-muted" />
+                            <span className="min-w-4 h-4 opacity-60 group-hover:opacity-100">
+                              <ListChevronsUpDown className="w-4 h-4 text-body dark:text-subtle" />
                             </span>
                           )
                         )}
@@ -865,7 +966,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
             <tbody
               className={`divide-y ${loading ? "blur-sm opacity-60" : ""}`}
             >
-              {filteredData.length === 0 ? (
+              {displayedData.length === 0 ? (
                 <tr>
                   <td
                     colSpan={renderColumns.length}
@@ -875,7 +976,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
                   </td>
                 </tr>
               ) : (
-                filteredData.map((item, index) => (
+                displayedData.map((item, index) => (
                   <tr
                     key={toIdString(item._id)}
                     onClick={() => onRowClick?.(item)}
@@ -936,7 +1037,7 @@ export function DataTable<T extends { _id: string | Types.ObjectId }>({
       </div>
 
       <TablePagination
-        currentPage={page}
+        currentPage={safePage}
         totalPages={totalPages}
         pageSize={limit}
         onPageChange={setPage}

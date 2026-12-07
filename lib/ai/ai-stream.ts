@@ -41,6 +41,12 @@ export async function consumeSSE(
     throw err;
   }
 
+  if (res.body.locked) {
+    const err = new Error("Stream de resposta já está em uso.");
+    onError?.(err);
+    throw err;
+  }
+
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -85,6 +91,8 @@ export async function consumeSSE(
     }
   } finally {
     signal?.removeEventListener("abort", handleAbort);
-    reader.releaseLock?.();
+    try {
+      reader.releaseLock?.();
+    } catch {}
   }
 }

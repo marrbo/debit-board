@@ -10,6 +10,8 @@ const RepositorySchema = new Schema<IRepository>({
   name: { type: String, required: true },
   azureRepoId: { type: String, required: true },
   url: { type: String, required: true },
+  scanTargetBaseUrl: { type: String, trim: true, default: null },
+  dastIgnoreSsl: { type: Boolean, default: false },
   syncDate: { type: Date, default: Date.now },
   createdAt: { type: Date, default: Date.now },
   buildCount: { type: Number, default: 0 },
