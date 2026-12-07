@@ -1,26 +1,69 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { z } from "zod";
 import { requireSession, getAuthTenantObjectId } from "@/lib/api-auth";
 import { answerInsightsWithRag } from "@/lib/ai/insights-rag";
 import { loadTenantInsightsSnapshot } from "@/lib/ai/insights-service";
 import { resolveAiProfileForTenant } from "@/lib/connectors/connector-config-service";
 import { streamWithAiProfile } from "@/lib/ai/ai-provider";
+import {
+  isRecord,
+  isValidationFailure as isFail,
+  readString,
+  validationFailure as fail,
+  type ValidationIssue as Issue,
+  type ValidationResult,
+} from "@/lib/validation/validation";
 
-const InsightsQuerySchema = z.object({
-  question: z.string().min(3).max(1000),
-  teamId: z.string().optional(),
-  q: z.string().optional(),
-  range: z.string().optional(),
-  from: z.string().optional(),
-  to: z.string().optional(),
-  project: z.string().optional(),
-  repository: z.string().optional(),
-});
+interface InsightsQuery {
+  question: string;
+  teamId?: string;
+  q?: string;
+  range?: string;
+  from?: string;
+  to?: string;
+  project?: string;
+  repository?: string;
+}
 
-/**
- * GET /api/ai/insights
- * Retorna panorama cruzado (Observações + APM + Hierarquia ASPM) e recomendações acionáveis.
- */
+function validateInsightsQuery(
+  input: unknown,
+): ValidationResult<InsightsQuery> {
+  if (!isRecord(input)) {
+    return fail([{ path: [], message: "Payload inválido" }]);
+  }
+  const o = input;
+  const issues: Issue[] = [];
+
+  const question = readString(o.question, ["question"], issues, {
+    required: true,
+    minLength: 3,
+    maxLength: 1000,
+    message: "question deve ter entre 3 e 1000 caracteres",
+  });
+  const data: InsightsQuery = { question: question ?? "" };
+
+  const optionalStringKeys = [
+    "teamId",
+    "q",
+    "range",
+    "from",
+    "to",
+    "project",
+    "repository",
+  ] as const;
+  for (const key of optionalStringKeys) {
+    const v = o[key];
+    if (v !== undefined) {
+      const parsed = readString(v, [key], issues, {
+        message: `${key} deve ser string`,
+      });
+      if (parsed !== undefined) data[key] = parsed;
+    }
+  }
+
+  if (issues.length > 0) return fail(issues);
+  return { success: true, data };
+}
+
 export async function GET(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
@@ -48,10 +91,6 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({ data: snapshot });
 }
 
-/**
- * POST /api/ai/insights
- * Executa consulta contextual sobre observações, APM e hierarquia ASPM com recomendações acionáveis.
- */
 export async function POST(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
@@ -74,8 +113,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const parsed = InsightsQuerySchema.safeParse(body);
-  if (!parsed.success) {
+  const parsed = validateInsightsQuery(body);
+  if (isFail(parsed)) {
     return NextResponse.json(
       { error: "Dados inválidos", details: parsed.error.flatten() },
       { status: 400 },
@@ -113,8 +152,5 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  return NextResponse.json({
-    answer,
-    snapshot,
-  });
+  return NextResponse.json({ answer, snapshot });
 }

@@ -1,26 +1,136 @@
-import { z } from "zod";
-import { normalizeSeverity, type NormalizedSeverity } from "@/lib/connectors/connector-manifest";
+import {
+  normalizeSeverity,
+  type NormalizedSeverity,
+} from "@/lib/connectors/connector-manifest";
+import {
+  createValidationSchema,
+  isRecord,
+  validationFailure as fail,
+  type ValidationIssue as Issue,
+  type ValidationResult,
+} from "@/lib/validation/validation";
 
 export type ApmProvider = "datadog" | "dynatrace";
 export type ApmSignalKind = "trace" | "log";
 export type FindingLayer = "dast" | "sast" | "iast" | "sca";
 
-export const ApmSignalInputSchema = z.object({
-  provider: z.enum(["datadog", "dynatrace"]),
-  kind: z.enum(["trace", "log"]),
-  signalId: z.string().min(1),
-  service: z.string().min(1),
-  project: z.string().optional(),
-  repository: z.string().optional(),
-  endpoint: z.string().optional(),
-  httpMethod: z.string().optional(),
-  statusCode: z.number().int().optional(),
-  severity: z.enum(["low", "medium", "high", "critical"]).default("medium"),
-  message: z.string().min(1),
-  stackTrace: z.string().optional(),
-  tags: z.array(z.string()).default([]),
-  observedAt: z.string().or(z.date()).optional(),
-});
+export interface ApmSignalInput {
+  provider: ApmProvider;
+  kind: ApmSignalKind;
+  signalId: string;
+  service: string;
+  project?: string;
+  repository?: string;
+  endpoint?: string;
+  httpMethod?: string;
+  statusCode?: number;
+  severity: "low" | "medium" | "high" | "critical";
+  message: string;
+  stackTrace?: string;
+  tags: string[];
+  observedAt?: string | Date;
+}
+
+function validateApmSignalInput(
+  input: unknown,
+): ValidationResult<ApmSignalInput> {
+  if (!isRecord(input)) {
+    return fail([{ path: [], message: "Payload inválido" }]);
+  }
+  const o = input;
+  const issues: Issue[] = [];
+
+  if (o.provider !== "datadog" && o.provider !== "dynatrace") {
+    issues.push({ path: ["provider"], message: "provider inválido" });
+  }
+  if (o.kind !== "trace" && o.kind !== "log") {
+    issues.push({ path: ["kind"], message: "kind inválido" });
+  }
+  if (typeof o.signalId !== "string" || o.signalId.length < 1) {
+    issues.push({ path: ["signalId"], message: "signalId é obrigatório" });
+  }
+  if (typeof o.service !== "string" || o.service.length < 1) {
+    issues.push({ path: ["service"], message: "service é obrigatório" });
+  }
+  if (typeof o.message !== "string" || o.message.length < 1) {
+    issues.push({ path: ["message"], message: "message é obrigatório" });
+  }
+
+  let severity: ApmSignalInput["severity"] = "medium";
+  if (o.severity !== undefined) {
+    if (
+      o.severity === "low" ||
+      o.severity === "medium" ||
+      o.severity === "high" ||
+      o.severity === "critical"
+    ) {
+      severity = o.severity;
+    } else {
+      issues.push({ path: ["severity"], message: "severity inválido" });
+    }
+  }
+
+  let tags: string[] = [];
+  if (o.tags !== undefined) {
+    if (Array.isArray(o.tags) && o.tags.every((t) => typeof t === "string")) {
+      tags = o.tags.filter((tag): tag is string => typeof tag === "string");
+    } else {
+      issues.push({
+        path: ["tags"],
+        message: "tags deve ser array de strings",
+      });
+    }
+  }
+
+  if (o.statusCode !== undefined) {
+    if (typeof o.statusCode !== "number" || !Number.isInteger(o.statusCode)) {
+      issues.push({
+        path: ["statusCode"],
+        message: "statusCode deve ser inteiro",
+      });
+    }
+  }
+
+  const provider = o.provider;
+  const kind = o.kind;
+  const signalId = o.signalId;
+  const service = o.service;
+  const message = o.message;
+  if (
+    issues.length > 0 ||
+    (provider !== "datadog" && provider !== "dynatrace") ||
+    (kind !== "trace" && kind !== "log") ||
+    typeof signalId !== "string" ||
+    typeof service !== "string" ||
+    typeof message !== "string"
+  ) {
+    return fail(issues);
+  }
+
+  const result: ApmSignalInput = { provider, kind, signalId, service, message, severity, tags };
+  const optionalStrings = [
+    "project",
+    "repository",
+    "endpoint",
+    "httpMethod",
+    "stackTrace",
+  ] as const;
+  for (const key of optionalStrings) {
+    const value = o[key];
+    if (typeof value === "string") result[key] = value;
+  }
+  if (typeof o.statusCode === "number") result.statusCode = o.statusCode;
+  if (typeof o.observedAt === "string" || o.observedAt instanceof Date) {
+    result.observedAt = o.observedAt;
+  }
+  return { success: true, data: result };
+}
+
+export const ApmSignalInputSchema = createValidationSchema(validateApmSignalInput);
+
+// =====================================================================
+// Modelos normalizados + correlação
+// =====================================================================
 
 export interface ApmSignalNormalized {
   tenantId: string;
@@ -67,16 +177,23 @@ export interface ApmCorrelationMatch {
   runtimeConfirmed: boolean;
 }
 
-export function inferFindingLayer(rawOrigin?: string, category?: string): FindingLayer {
+export function inferFindingLayer(
+  rawOrigin?: string,
+  category?: string,
+): FindingLayer {
   const o = (rawOrigin ?? "").toLowerCase();
   const c = (category ?? "").toLowerCase();
   if (o === "zap" || c === "dast") return "dast";
-  if (o === "trivy" || o === "snyk" || o === "dependency-track" || c === "sca") return "sca";
+  if (o === "trivy" || o === "snyk" || o === "dependency-track" || c === "sca")
+    return "sca";
   if (o.includes("iast") || c === "iast") return "iast";
   return "sast";
 }
 
-export function normalizeApmSeverity(raw?: string, statusCode?: number): NormalizedSeverity {
+export function normalizeApmSeverity(
+  raw?: string,
+  statusCode?: number,
+): NormalizedSeverity {
   if (typeof statusCode === "number" && statusCode >= 500) {
     return "high";
   }
@@ -130,7 +247,8 @@ export function correlateApmSignalsWithFindings(
 
       if (
         finding.repository &&
-        (signal.repository?.toLowerCase() === finding.repository.toLowerCase() ||
+        (signal.repository?.toLowerCase() ===
+          finding.repository.toLowerCase() ||
           serviceLower.includes(finding.repository.toLowerCase()))
       ) {
         reasons.push(`repository:${finding.repository}`);

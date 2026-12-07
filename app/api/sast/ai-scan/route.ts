@@ -1,6 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
 import https from "node:https";
-import { z } from "zod";
 import { requireSession, getAuthTenantObjectId } from "@/lib/api-auth";
 import { connectToDatabase, insertManyBatched } from "@/lib/mongodb";
 import { Tenant } from "@/models/Tenant";
@@ -22,48 +21,261 @@ import {
 } from "@/lib/sast/ai-sast-engine";
 import type { AiSastDomain } from "@/types/IVulnerabilityPattern";
 import type { IScanProfile } from "@/types/IScanProfile";
+import {
+  isRecord,
+  isValidationFailure as isFail,
+  validationFailure as fail,
+  type ValidationIssue as Issue,
+  type ValidationResult,
+} from "@/lib/validation/validation";
 
 const AI_DOMAIN_SEARCH_TERMS: Record<AiSastDomain, string> = {
   injection_access: "eval OR exec OR query OR select",
   auth_access_control: "jwt OR auth OR role OR session",
   crypto_secrets_fips: "secret OR password OR apiKey OR md5",
-  ssrf_deserialization_xss: "fetch OR axios OR innerHTML OR dangerouslySetInnerHTML",
+  ssrf_deserialization_xss:
+    "fetch OR axios OR innerHTML OR dangerouslySetInnerHTML",
   supply_chain_iac_cves: "FROM OR dependency OR dependencies OR version",
 };
 
-const AiScanFileSchema = z.object({
-  filePath: z.string().min(1),
-  content: z.string(),
-  project: z.string().min(1).optional(),
-  repository: z.string().min(1).optional(),
-  changedLines: z.array(z.number().int().positive()).optional(),
-});
+const AI_SAST_DOMAINS_LIST: AiSastDomain[] = [
+  "injection_access",
+  "auth_access_control",
+  "crypto_secrets_fips",
+  "ssrf_deserialization_xss",
+  "supply_chain_iac_cves",
+];
 
-const AiScanRequestSchema = z.object({
-  scope: z.enum(["repository", "project"]).optional(),
-  project: z.string().min(1).optional(),
-  repository: z.string().optional(),
-  teamId: z.string().nullable().optional(),
-  projectId: z.string().nullable().optional(),
-  repositoryId: z.string().nullable().optional(),
-  profileId: z.string().nullable().optional(),
-  patternIds: z.array(z.string().min(1)).optional(),
-  domains: z
-    .array(
-      z.enum([
-        "injection_access",
-        "auth_access_control",
-        "crypto_secrets_fips",
-        "ssrf_deserialization_xss",
-        "supply_chain_iac_cves",
-      ]),
-    )
-    .optional(),
-  minConfidence: z.number().min(0).max(1).optional(),
-  enableGlobalAdvisoryLookup: z.boolean().optional(),
-  format: z.enum(["json", "sarif", "both"]).default("both"),
-  files: z.array(AiScanFileSchema).optional(),
-});
+interface AiScanFile {
+  filePath: string;
+  content: string;
+  project?: string;
+  repository?: string;
+  changedLines?: number[];
+}
+
+interface AiScanRequest {
+  scope?: "repository" | "project";
+  project?: string;
+  repository?: string;
+  teamId?: string | null;
+  projectId?: string | null;
+  repositoryId?: string | null;
+  profileId?: string | null;
+  patternIds?: string[];
+  domains?: AiSastDomain[];
+  minConfidence?: number;
+  enableGlobalAdvisoryLookup?: boolean;
+  format: "json" | "sarif" | "both";
+  files?: AiScanFile[];
+}
+
+function validateAiScanFile(
+  raw: unknown,
+  idx: number,
+  issues: Issue[],
+): AiScanFile | null {
+  if (!isRecord(raw)) {
+    issues.push({
+      path: ["files", String(idx)],
+      message: "arquivo deve ser um objeto",
+    });
+    return null;
+  }
+  const o = raw;
+
+  if (typeof o.filePath !== "string" || o.filePath.length < 1) {
+    issues.push({
+      path: ["files", String(idx), "filePath"],
+      message: "filePath é obrigatório (string não vazia)",
+    });
+  }
+  if (typeof o.content !== "string") {
+    issues.push({
+      path: ["files", String(idx), "content"],
+      message: "content deve ser string",
+    });
+  }
+  if (o.project !== undefined) {
+    if (typeof o.project !== "string" || o.project.length < 1) {
+      issues.push({
+        path: ["files", String(idx), "project"],
+        message: "project deve ser string não vazia",
+      });
+    }
+  }
+  if (o.repository !== undefined) {
+    if (typeof o.repository !== "string" || o.repository.length < 1) {
+      issues.push({
+        path: ["files", String(idx), "repository"],
+        message: "repository deve ser string não vazia",
+      });
+    }
+  }
+  let changedLines: number[] | undefined;
+  if (o.changedLines !== undefined) {
+    if (
+      !Array.isArray(o.changedLines) ||
+      !o.changedLines.every(
+        (n) => typeof n === "number" && Number.isInteger(n) && n > 0,
+      )
+    ) {
+      issues.push({
+        path: ["files", String(idx), "changedLines"],
+        message: "changedLines deve ser array de inteiros positivos",
+      });
+    } else {
+      changedLines = o.changedLines.filter(
+        (line): line is number => typeof line === "number",
+      );
+    }
+  }
+
+  const result: AiScanFile = {
+    filePath: typeof o.filePath === "string" ? o.filePath : "",
+    content: typeof o.content === "string" ? o.content : "",
+  };
+  if (typeof o.project === "string") result.project = o.project;
+  if (typeof o.repository === "string") result.repository = o.repository;
+  if (changedLines) result.changedLines = changedLines;
+  return result;
+}
+
+function validateAiScanRequest(
+  input: unknown,
+): ValidationResult<AiScanRequest> {
+  if (!isRecord(input)) {
+    return fail([{ path: [], message: "Payload inválido" }]);
+  }
+  const o = input;
+  const issues: Issue[] = [];
+
+  const data: Partial<AiScanRequest> = {};
+
+  if (o.scope !== undefined) {
+    if (o.scope === "repository" || o.scope === "project") data.scope = o.scope;
+    else
+      issues.push({
+        path: ["scope"],
+        message: "scope deve ser 'repository' ou 'project'",
+      });
+  }
+
+  if (o.project !== undefined) {
+    if (typeof o.project === "string" && o.project.length >= 1)
+      data.project = o.project;
+    else
+      issues.push({
+        path: ["project"],
+        message: "project deve ser string não vazia",
+      });
+  }
+
+  if (o.repository !== undefined) {
+    if (typeof o.repository === "string") data.repository = o.repository;
+    else
+      issues.push({
+        path: ["repository"],
+        message: "repository deve ser string",
+      });
+  }
+
+  for (const key of [
+    "teamId",
+    "projectId",
+    "repositoryId",
+    "profileId",
+  ] as const) {
+    if (o[key] !== undefined) {
+      if (o[key] === null) data[key] = null;
+      else if (typeof o[key] === "string") data[key] = o[key];
+      else
+        issues.push({ path: [key], message: `${key} deve ser string ou null` });
+    }
+  }
+
+  if (o.patternIds !== undefined) {
+    if (
+      Array.isArray(o.patternIds) &&
+      o.patternIds.length > 0 &&
+      o.patternIds.every((p) => typeof p === "string" && p.length >= 1)
+    ) {
+      data.patternIds = o.patternIds.filter(
+        (patternId): patternId is string => typeof patternId === "string",
+      );
+    } else {
+      issues.push({
+        path: ["patternIds"],
+        message: "patternIds deve ser array de strings não vazias",
+      });
+    }
+  }
+
+  if (o.domains !== undefined) {
+    const domains = Array.isArray(o.domains)
+      ? o.domains.filter(
+          (domain): domain is AiSastDomain =>
+            typeof domain === "string" &&
+            AI_SAST_DOMAINS_LIST.some((candidate) => candidate === domain),
+        )
+      : [];
+    if (Array.isArray(o.domains) && domains.length === o.domains.length) {
+      data.domains = domains;
+    } else {
+      issues.push({ path: ["domains"], message: "domains inválido(s)" });
+    }
+  }
+
+  if (o.minConfidence !== undefined) {
+    if (
+      typeof o.minConfidence === "number" &&
+      o.minConfidence >= 0 &&
+      o.minConfidence <= 1
+    ) {
+      data.minConfidence = o.minConfidence;
+    } else {
+      issues.push({
+        path: ["minConfidence"],
+        message: "minConfidence deve estar entre 0 e 1",
+      });
+    }
+  }
+
+  if (o.enableGlobalAdvisoryLookup !== undefined) {
+    if (typeof o.enableGlobalAdvisoryLookup === "boolean") {
+      data.enableGlobalAdvisoryLookup = o.enableGlobalAdvisoryLookup;
+    } else {
+      issues.push({
+        path: ["enableGlobalAdvisoryLookup"],
+        message: "enableGlobalAdvisoryLookup deve ser booleano",
+      });
+    }
+  }
+
+  let format: AiScanRequest["format"] = "both";
+  if (o.format !== undefined) {
+    if (o.format === "json" || o.format === "sarif" || o.format === "both")
+      format = o.format;
+    else issues.push({ path: ["format"], message: "format inválido" });
+  }
+  data.format = format;
+
+  if (o.files !== undefined) {
+    if (!Array.isArray(o.files)) {
+      issues.push({ path: ["files"], message: "files deve ser array" });
+    } else {
+      const files: AiScanFile[] = [];
+      o.files.forEach((f, i) => {
+        const v = validateAiScanFile(f, i, issues);
+        if (v) files.push(v);
+      });
+      data.files = files;
+    }
+  }
+
+  if (issues.length > 0) return fail(issues);
+  return { success: true, data: { ...data, format } };
+}
 
 async function fetchAzureFileText(
   urlString: string,
@@ -104,29 +316,30 @@ async function fetchAzureFileText(
   });
 }
 
-/**
- * POST /api/sast/ai-scan
- * Executa varredura SAST com IA local (6 GB RAM) aceitando `files[]` explícitos
- * ou escopo organizacional (`Tenant > Team > Project > Repository`) na tela de Scans.
- */
 export async function POST(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
 
   const tenantId = getAuthTenantObjectId(auth, req.headers.get("x-tenant-id"));
   if (!tenantId) {
-    return NextResponse.json({ error: "tenantId é obrigatório" }, { status: 400 });
+    return NextResponse.json(
+      { error: "tenantId é obrigatório" },
+      { status: 400 },
+    );
   }
 
   let body: unknown;
   try {
     body = await req.json();
   } catch {
-    return NextResponse.json({ error: "Payload JSON inválido" }, { status: 400 });
+    return NextResponse.json(
+      { error: "Payload JSON inválido" },
+      { status: 400 },
+    );
   }
 
-  const parsed = AiScanRequestSchema.safeParse(body);
-  if (!parsed.success) {
+  const parsed = validateAiScanRequest(body);
+  if (isFail(parsed)) {
     return NextResponse.json(
       { error: "Dados inválidos", details: parsed.error.flatten() },
       { status: 400 },
@@ -149,7 +362,6 @@ export async function POST(req: NextRequest) {
     files: rawFiles,
   } = parsed.data;
 
-  // Modo direto por payload `files[]` (preserva contrato original da API)
   if (Array.isArray(rawFiles) && rawFiles.length > 0) {
     const project = rawProject || "default";
     const scope = rawScope ?? (rawRepository ? "repository" : "project");
@@ -193,12 +405,14 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(result);
   }
 
-  // Modo Scans UI: resolve Tenant > Team > Project > Repository e persiste Scan
   await connectToDatabase();
   const tenant = await Tenant.findById(tenantId).lean();
   if (!tenant?.azureSettings?.instanceUrl || !tenant.azureSettings.pat) {
     return NextResponse.json(
-      { error: "Configurações do Azure DevOps não encontradas para este Tenant." },
+      {
+        error:
+          "Configurações do Azure DevOps não encontradas para este Tenant.",
+      },
       { status: 400 },
     );
   }
@@ -211,9 +425,14 @@ export async function POST(req: NextRequest) {
       projectId: projectId ?? null,
       repositoryId: repositoryId ?? null,
     });
-  } catch (err: any) {
+  } catch (err: unknown) {
     return NextResponse.json(
-      { error: err?.message || "Escopo organizacional inválido." },
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Escopo organizacional inválido.",
+      },
       { status: 404 },
     );
   }
@@ -257,20 +476,18 @@ export async function POST(req: NextRequest) {
       : Array.from(
           new Set(
             aiPatterns
-              .map((p) => (p as any).promptDomain as AiSastDomain | undefined)
-              .filter((d): d is AiSastDomain => Boolean(d)),
+                .map((pattern) => pattern.promptDomain)
+                .filter(
+                  (domain): domain is AiSastDomain =>
+                    typeof domain === "string" &&
+                    AI_SAST_DOMAINS_LIST.some(
+                      (candidate) => candidate === domain,
+                    ),
+                ),
           ),
         );
   const activeDomains: AiSastDomain[] =
-    domainsToRun.length > 0
-      ? domainsToRun
-      : [
-          "injection_access",
-          "auth_access_control",
-          "crypto_secrets_fips",
-          "ssrf_deserialization_xss",
-          "supply_chain_iac_cves",
-        ];
+    domainsToRun.length > 0 ? domainsToRun : AI_SAST_DOMAINS_LIST;
 
   const scanDate = new Date();
   const newScan = await Scan.create({
@@ -304,25 +521,35 @@ export async function POST(req: NextRequest) {
     const aiProfile = await resolveAiProfileForTenant(tenantId, "sast");
     const scopeProjects = resolvedScope.projectName
       ? [resolvedScope.projectName]
-      : resolvedScope.teamProjectNames && resolvedScope.teamProjectNames.length > 0
+      : resolvedScope.teamProjectNames &&
+          resolvedScope.teamProjectNames.length > 0
         ? resolvedScope.teamProjectNames
         : undefined;
     const scopeRepo = resolvedScope.repositoryName ?? undefined;
 
-    const candidateMap = new Map<string, { project: string; repository: string; path: string; branch: string }>();
+    const candidateMap = new Map<
+      string,
+      { project: string; repository: string; path: string; branch: string }
+    >();
+    const searchErrors: string[] = [];
     for (const dom of activeDomains) {
       if (candidateMap.size >= 15) break;
       const res = await executeSearch(
         AI_DOMAIN_SEARCH_TERMS[dom],
-        settings as any,
+        settings,
         ignoreTls,
         tenantId,
         scopeProjects || scopeRepo
           ? { projects: scopeProjects, repository: scopeRepo }
           : undefined,
-      ).catch(() => ({ results: [] as any[] }));
+      ).catch((error: unknown) => {
+        searchErrors.push(
+          error instanceof Error ? error.message : String(error),
+        );
+        return null;
+      });
 
-      for (const item of res.results || []) {
+      for (const item of res?.results ?? []) {
         if (!["main", "master"].includes(item.branch)) continue;
         if (scopeProjects && !scopeProjects.includes(item.project)) continue;
         if (scopeRepo && item.repository !== scopeRepo) continue;
@@ -340,25 +567,43 @@ export async function POST(req: NextRequest) {
     }
 
     const collectionBase = buildAzureCollectionBaseUrl(settings);
-    const authHeader = `Basic ${Buffer.from(`${settings.username || ""}:${settings.pat || ""}`).toString("base64")}`;
+    const authHeader = `Basic ${Buffer.from(
+      `${settings.username || ""}:${settings.pat || ""}`,
+    ).toString("base64")}`;
+    const fetchErrors: string[] = [];
     const fetchedFiles = await Promise.all(
       Array.from(candidateMap.values()).map(async (item) => {
-        const itemUrl = `${collectionBase}/${encodeURIComponent(item.project)}/_apis/git/repositories/${encodeURIComponent(item.repository)}/items?path=${encodeURIComponent(item.path)}&versionDescriptor.versionType=branch&versionDescriptor.version=${encodeURIComponent(item.branch)}&includeContent=true&api-version=7.1`;
+        const itemUrl = `${collectionBase}/${encodeURIComponent(
+          item.project,
+        )}/_apis/git/repositories/${encodeURIComponent(item.repository)}/items?path=${encodeURIComponent(
+          item.path,
+        )}&versionDescriptor.versionType=branch&versionDescriptor.version=${encodeURIComponent(
+          item.branch,
+        )}&includeContent=true&api-version=7.1`;
         try {
-          const content = await fetchAzureFileText(itemUrl, authHeader, ignoreTls);
+          const content = await fetchAzureFileText(
+            itemUrl,
+            authHeader,
+            ignoreTls,
+          );
           return {
             filePath: item.path,
             content,
             project: item.project,
             repository: item.repository,
           } satisfies AiSastSourceFile;
-        } catch {
+        } catch (error: unknown) {
+          fetchErrors.push(
+            `${item.path}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
           return null;
         }
       }),
     );
-    const sourceFiles = fetchedFiles.filter(
-      (f): f is AiSastSourceFile => Boolean(f && f.content),
+    const sourceFiles = fetchedFiles.filter((f): f is AiSastSourceFile =>
+      Boolean(f && f.content),
     );
 
     await Scan.findByIdAndUpdate(newScan._id, {
@@ -405,15 +650,19 @@ export async function POST(req: NextRequest) {
           };
 
     const now = new Date();
-    const obsDocs: any[] = [];
+    const obsDocs = [];
     const riskFindings: RiskFinding[] = [];
     const patternResults = aiPatterns.map((p) => {
-      const dom = (p as any).promptDomain as AiSastDomain | undefined;
+      const rawDomain = p.promptDomain;
+      const dom =
+        typeof rawDomain === "string" &&
+        AI_SAST_DOMAINS_LIST.some((candidate) => candidate === rawDomain)
+          ? rawDomain
+          : undefined;
       const matched = analysis.findings.filter((f) => !dom || f.domain === dom);
       const safeQuery =
         (typeof p.queryPattern === "string" && p.queryPattern.trim()) ||
-        (typeof (p as any).preFilterRegex === "string" &&
-          (p as any).preFilterRegex.trim()) ||
+        (typeof p.preFilterRegex === "string" && p.preFilterRegex.trim()) ||
         p.dbId ||
         dom ||
         p.name ||
@@ -500,9 +749,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       scanId: String(newScan._id),
       ...analysis,
+      warnings: [...searchErrors, ...fetchErrors],
     });
-  } catch (err: any) {
-    const errMsg = err?.message || String(err);
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
     await Scan.findByIdAndUpdate(newScan._id, {
       $set: {
         status: "failed",
@@ -515,7 +765,7 @@ export async function POST(req: NextRequest) {
           message: errMsg,
         },
       },
-    }).catch(() => {});
+    });
     return NextResponse.json({ error: errMsg }, { status: 500 });
   }
 }

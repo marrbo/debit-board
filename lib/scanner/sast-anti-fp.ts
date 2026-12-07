@@ -1,18 +1,156 @@
-import { z } from "zod";
+// =========================================================================
+// Validação manual (substitui zod) — type guards explícitos
+// Não depende do narrowing automático do TypeScript, funciona com
+// qualquer versão do compilador e com qualquer combinação de strictness.
+// =========================================================================
+import {
+  createValidationSchema,
+  isRecord,
+  isValidationFailure as isFail,
+  validationFailure as fail,
+  type ValidationIssue as Issue,
+  type ValidationResult,
+} from "@/lib/validation/validation";
 
-export const SastStructuredFindingSchema = z.object({
-  file: z.string().min(1),
-  line: z.number().int().min(1),
-  snippet: z.string().min(1),
-  confidence: z.number().min(0).max(1),
-  remediation: z.string().min(1),
-  severity: z.enum(["low", "medium", "high", "critical"]).optional(),
-  title: z.string().min(1).optional(),
-  cwe: z.string().optional(),
-  owasp: z.string().optional(),
-});
+// =========================================================================
+// Schema estruturado (antes: z.object)
+// =========================================================================
 
-export type SastStructuredFinding = z.infer<typeof SastStructuredFindingSchema>;
+export interface SastStructuredFinding {
+  file: string;
+  line: number;
+  snippet: string;
+  confidence: number;
+  remediation: string;
+  severity?: "low" | "medium" | "high" | "critical";
+  title?: string;
+  cwe?: string;
+  owasp?: string;
+}
+
+function validateSastStructuredFinding(
+  input: unknown,
+): ValidationResult<SastStructuredFinding> {
+  if (!isRecord(input)) {
+    return fail([{ path: [], message: "finding deve ser um objeto" }]);
+  }
+  const o = input;
+  const issues: Issue[] = [];
+
+  // file: string.min(1)
+  if (typeof o.file !== "string" || o.file.length < 1) {
+    issues.push({
+      path: ["file"],
+      message: "file é obrigatório (string não vazia)",
+    });
+  }
+
+  // line: number.int().min(1)
+  if (typeof o.line !== "number" || !Number.isInteger(o.line) || o.line < 1) {
+    issues.push({ path: ["line"], message: "line deve ser inteiro >= 1" });
+  }
+
+  // snippet: string.min(1)
+  if (typeof o.snippet !== "string" || o.snippet.length < 1) {
+    issues.push({
+      path: ["snippet"],
+      message: "snippet é obrigatório (string não vazia)",
+    });
+  }
+
+  // confidence: number.min(0).max(1)
+  if (
+    typeof o.confidence !== "number" ||
+    o.confidence < 0 ||
+    o.confidence > 1
+  ) {
+    issues.push({
+      path: ["confidence"],
+      message: "confidence deve ser número entre 0 e 1",
+    });
+  }
+
+  // remediation: string.min(1)
+  if (typeof o.remediation !== "string" || o.remediation.length < 1) {
+    issues.push({
+      path: ["remediation"],
+      message: "remediation é obrigatório (string não vazia)",
+    });
+  }
+
+  // severity: enum(...).optional()
+  let severity: SastStructuredFinding["severity"];
+  if (o.severity !== undefined) {
+    if (
+      o.severity === "low" ||
+      o.severity === "medium" ||
+      o.severity === "high" ||
+      o.severity === "critical"
+    ) {
+      severity = o.severity;
+    } else {
+      issues.push({ path: ["severity"], message: "severity inválido" });
+    }
+  }
+
+  // title: string.min(1).optional()
+  let title: string | undefined;
+  if (o.title !== undefined) {
+    if (typeof o.title === "string" && o.title.length >= 1) {
+      title = o.title;
+    } else {
+      issues.push({
+        path: ["title"],
+        message: "title deve ser string não vazia",
+      });
+    }
+  }
+
+  // cwe: string.optional()
+  let cwe: string | undefined;
+  if (o.cwe !== undefined) {
+    if (typeof o.cwe === "string") cwe = o.cwe;
+    else issues.push({ path: ["cwe"], message: "cwe deve ser string" });
+  }
+
+  // owasp: string.optional()
+  let owasp: string | undefined;
+  if (o.owasp !== undefined) {
+    if (typeof o.owasp === "string") owasp = o.owasp;
+    else issues.push({ path: ["owasp"], message: "owasp deve ser string" });
+  }
+
+  const file = typeof o.file === "string" ? o.file : "";
+  const line = typeof o.line === "number" ? o.line : 0;
+  const snippet = typeof o.snippet === "string" ? o.snippet : "";
+  const confidence = typeof o.confidence === "number" ? o.confidence : 0;
+  const remediation =
+    typeof o.remediation === "string" ? o.remediation : "";
+
+  if (issues.length > 0) return fail(issues);
+
+  const data: SastStructuredFinding = {
+    file,
+    line,
+    snippet,
+    confidence,
+    remediation,
+  };
+  if (severity !== undefined) data.severity = severity;
+  if (title !== undefined) data.title = title;
+  if (cwe !== undefined) data.cwe = cwe;
+  if (owasp !== undefined) data.owasp = owasp;
+
+  return { success: true, data };
+}
+
+export const SastStructuredFindingSchema = createValidationSchema(
+  validateSastStructuredFinding,
+);
+
+// =========================================================================
+// Modelos e utilitários
+// =========================================================================
 
 export interface SastChunk {
   file: string;
@@ -34,7 +172,10 @@ export interface ValidateSastOptions {
 }
 
 function normalizeCode(input: string): string {
-  return input.replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
+  return input
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .trim();
 }
 
 /**
@@ -47,7 +188,10 @@ export function chunkSourceForSast(
   options?: { maxLines?: number; overlapLines?: number; maxChars?: number },
 ): SastChunk[] {
   const maxLines = Math.max(10, options?.maxLines ?? 120);
-  const overlap = Math.min(maxLines - 1, Math.max(0, options?.overlapLines ?? 15));
+  const overlap = Math.min(
+    maxLines - 1,
+    Math.max(0, options?.overlapLines ?? 15),
+  );
   const maxChars = Math.max(500, options?.maxChars ?? 12000);
 
   const lines = source.replace(/\r\n/g, "\n").split("\n");
@@ -86,36 +230,50 @@ export function chunkSourceForSast(
  */
 function extractRawCandidates(payload: unknown): unknown[] {
   if (Array.isArray(payload)) return payload;
-  if (!payload || typeof payload !== "object") return [];
+  if (!isRecord(payload)) return [];
 
-  const obj = payload as Record<string, unknown>;
-  if (Array.isArray(obj.findings)) return obj.findings;
+  if (Array.isArray(payload.findings)) return payload.findings;
 
   // Suporte básico a SARIF 2.1.0 (`runs[0].results`)
-  if (Array.isArray(obj.runs) && obj.runs[0] && typeof obj.runs[0] === "object") {
-    const run = obj.runs[0] as Record<string, unknown>;
-    if (!Array.isArray(run.results)) return [];
-    return run.results.map((r: any) => {
-      const loc = r?.locations?.[0]?.physicalLocation;
+  if (!Array.isArray(payload.runs)) return [];
+  const run = payload.runs.find(isRecord);
+  if (!run || !Array.isArray(run.results)) return [];
+  return run.results.map((candidate) => {
+      const result = isRecord(candidate) ? candidate : {};
+      const locations = Array.isArray(result.locations)
+        ? result.locations
+        : [];
+      const firstLocation = locations[0];
+      const physicalLocation = isRecord(firstLocation)
+        ? firstLocation.physicalLocation
+        : undefined;
+      const artifactLocation = isRecord(physicalLocation)
+        ? physicalLocation.artifactLocation
+        : undefined;
+      const region = isRecord(physicalLocation)
+        ? physicalLocation.region
+        : undefined;
+      const snippet = isRecord(region) ? region.snippet : undefined;
+      const properties = isRecord(result.properties)
+        ? result.properties
+        : {};
+      const message = isRecord(result.message) ? result.message.text : undefined;
       return {
-        file: loc?.artifactLocation?.uri ?? "",
-        line: loc?.region?.startLine ?? 0,
-        snippet: loc?.region?.snippet?.text ?? "",
+        file: isRecord(artifactLocation) ? artifactLocation.uri ?? "" : "",
+        line: isRecord(region) ? region.startLine ?? 0 : 0,
+        snippet: isRecord(snippet) ? snippet.text ?? "" : "",
         confidence:
-          typeof r?.properties?.confidence === "number"
-            ? r.properties.confidence
+          typeof properties.confidence === "number"
+            ? properties.confidence
             : 0.75,
         remediation:
-          r?.properties?.remediation ??
-          r?.message?.text ??
+          properties.remediation ??
+          message ??
           "Aplicar correção recomendada.",
-        severity: r?.properties?.severity,
-        title: r?.ruleId ?? r?.message?.text,
+        severity: properties.severity,
+        title: result.ruleId ?? message,
       };
-    });
-  }
-
-  return [];
+  });
 }
 
 /**
@@ -137,10 +295,14 @@ export function validateSastFindings(
 
   for (const raw of candidates) {
     const parsed = SastStructuredFindingSchema.safeParse(raw);
-    if (!parsed.success) {
+
+    // Type guard explícito — não depende do narrowing automático do TS
+    if (isFail(parsed)) {
       rejected.push({
         raw,
-        reason: `Schema inválido: ${parsed.error.issues[0]?.message ?? "formato incorreto"}`,
+        reason: `Schema inválido: ${
+          parsed.error.issues[0]?.message ?? "formato incorreto"
+        }`,
       });
       continue;
     }
@@ -184,7 +346,10 @@ export function validateSastFindings(
     const windowCode = normalizeCode(lines.slice(winStart, winEnd).join("\n"));
     const fullNormalized = normalizeCode(source);
 
-    if (!windowCode.includes(normSnippet) && !fullNormalized.includes(normSnippet)) {
+    if (
+      !windowCode.includes(normSnippet) &&
+      !fullNormalized.includes(normSnippet)
+    ) {
       rejected.push({
         raw,
         reason: "Snippet não encontrado literalmente no código-fonte analisado",

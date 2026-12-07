@@ -1,26 +1,135 @@
 import { type NextRequest, NextResponse } from "next/server";
 import mongoose from "mongoose";
-import { z } from "zod";
 import { connectToDatabase } from "@/lib/mongodb";
 import { requireSession, getAuthTenantObjectId } from "@/lib/api-auth";
 import { Project } from "@/models/Project";
 import { Repository } from "@/models/Repository";
 import { validateHttpUrl } from "@/lib/scan-context";
+import {
+  isRecord,
+  isValidationFailure as isFail,
+  readString,
+  validationFailure as fail,
+  type ValidationIssue as Issue,
+  type ValidationResult,
+} from "@/lib/validation/validation";
 
-const OnboardRepositorySchema = z.object({
-  projectId: z.string().min(1, "projectId é obrigatório"),
-  name: z.string().trim().min(1, "Nome do repositório é obrigatório").max(160),
-  remoteUrl: z.string().trim().optional(),
-  defaultBranch: z.string().trim().min(1).default("main"),
-  scanTargetBaseUrl: z.string().trim().optional().nullable(),
-  dastIgnoreSsl: z.boolean().optional(),
-  provider: z.enum(["azure-devops", "github", "gitlab"]).default("azure-devops"),
-});
+interface OnboardRepository {
+  projectId: string;
+  name: string;
+  remoteUrl?: string;
+  defaultBranch: string;
+  scanTargetBaseUrl?: string | null;
+  dastIgnoreSsl?: boolean;
+  provider: "azure-devops" | "github" | "gitlab";
+}
 
-/**
- * POST /api/repositories/onboard
- * Conecta/onboarda um repositório na hierarquia `Tenant > Team > Project > Repository`.
- */
+function validateOnboardRepository(
+  input: unknown,
+): ValidationResult<OnboardRepository> {
+  if (!isRecord(input)) {
+    return fail([{ path: [], message: "Payload inválido" }]);
+  }
+  const o = input;
+  const issues: Issue[] = [];
+
+  let projectId = "";
+  if (typeof o.projectId !== "string" || o.projectId.length < 1) {
+    issues.push({ path: ["projectId"], message: "projectId é obrigatório" });
+  } else {
+    projectId = o.projectId;
+  }
+
+  const name = readString(o.name, ["name"], issues, {
+    required: true,
+    minLength: 1,
+    maxLength: 160,
+    trim: true,
+    message:
+      typeof o.name === "string" && o.name.trim().length > 160
+        ? "Nome do repositório muito longo"
+        : "Nome do repositório é obrigatório",
+  }) ?? "";
+
+  let remoteUrl: string | undefined;
+  if (o.remoteUrl !== undefined) {
+    if (typeof o.remoteUrl === "string") remoteUrl = o.remoteUrl.trim();
+    else
+      issues.push({
+        path: ["remoteUrl"],
+        message: "remoteUrl deve ser string",
+      });
+  }
+
+  let defaultBranch = "main";
+  if (o.defaultBranch !== undefined) {
+    if (typeof o.defaultBranch === "string") {
+      const t = o.defaultBranch.trim();
+      if (t.length < 1)
+        issues.push({
+          path: ["defaultBranch"],
+          message: "defaultBranch inválido",
+        });
+      else defaultBranch = t;
+    } else {
+      issues.push({
+        path: ["defaultBranch"],
+        message: "defaultBranch deve ser string",
+      });
+    }
+  }
+
+  let scanTargetBaseUrl: string | null | undefined;
+  if (o.scanTargetBaseUrl !== undefined) {
+    if (o.scanTargetBaseUrl === null) scanTargetBaseUrl = null;
+    else if (typeof o.scanTargetBaseUrl === "string")
+      scanTargetBaseUrl = o.scanTargetBaseUrl.trim();
+    else
+      issues.push({
+        path: ["scanTargetBaseUrl"],
+        message: "scanTargetBaseUrl deve ser string ou null",
+      });
+  }
+
+  let dastIgnoreSsl: boolean | undefined;
+  if (o.dastIgnoreSsl !== undefined) {
+    if (typeof o.dastIgnoreSsl === "boolean") dastIgnoreSsl = o.dastIgnoreSsl;
+    else
+      issues.push({
+        path: ["dastIgnoreSsl"],
+        message: "dastIgnoreSsl deve ser booleano",
+      });
+  }
+
+  let provider: OnboardRepository["provider"] = "azure-devops";
+  if (o.provider !== undefined) {
+    if (
+      o.provider === "azure-devops" ||
+      o.provider === "github" ||
+      o.provider === "gitlab"
+    ) {
+      provider = o.provider;
+    } else {
+      issues.push({ path: ["provider"], message: "provider inválido" });
+    }
+  }
+
+  if (issues.length > 0) return fail(issues);
+
+  const data: OnboardRepository = {
+    projectId,
+    name,
+    defaultBranch,
+    provider,
+  };
+  if (remoteUrl !== undefined) data.remoteUrl = remoteUrl;
+  if (scanTargetBaseUrl !== undefined)
+    data.scanTargetBaseUrl = scanTargetBaseUrl;
+  if (dastIgnoreSsl !== undefined) data.dastIgnoreSsl = dastIgnoreSsl;
+
+  return { success: true, data };
+}
+
 export async function POST(req: NextRequest) {
   const auth = await requireSession();
   if (auth.ok === false) return auth.response;
@@ -31,8 +140,8 @@ export async function POST(req: NextRequest) {
   }
 
   const body = await req.json().catch(() => null);
-  const parsed = OnboardRepositorySchema.safeParse(body);
-  if (!parsed.success) {
+  const parsed = validateOnboardRepository(body);
+  if (isFail(parsed)) {
     return NextResponse.json(
       { error: parsed.error.issues[0]?.message ?? "Payload inválido" },
       { status: 400 },

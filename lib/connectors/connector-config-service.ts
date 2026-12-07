@@ -1,5 +1,5 @@
+import * as Sentry from "@sentry/nextjs";
 import type mongoose from "mongoose";
-import { z } from "zod";
 import { connectToDatabase } from "@/lib/mongodb";
 import {
   ConnectorConfig,
@@ -15,6 +15,14 @@ import {
   encryptSecret,
   maskSecret,
 } from "@/lib/security/secret-box";
+import {
+  createValidationSchema,
+  isRecord,
+  isValidationFailure as isFail,
+  validationFailure as fail,
+  type ValidationIssue as Issue,
+  type ValidationResult,
+} from "@/lib/validation/validation";
 
 export interface SanitizedAiProfile {
   id: string;
@@ -115,7 +123,8 @@ export async function getTenantConnectorConfig(
   ]);
 
   if (connectorId === "azure-search-code") {
-    const az = (tenant?.azureSettings ?? {}) as Record<string, unknown>;
+    const rawAzureSettings: unknown = tenant?.azureSettings;
+    const az = isRecord(rawAzureSettings) ? rawAzureSettings : {};
     const rawPat = typeof az.pat === "string" ? decryptSecret(az.pat) : "";
     return {
       connectorId,
@@ -127,7 +136,9 @@ export async function getTenantConnectorConfig(
       azureSettings: {
         deploymentType: resolveAzureDeploymentType({
           deploymentType:
-            typeof az.deploymentType === "string" ? az.deploymentType : undefined,
+            typeof az.deploymentType === "string"
+              ? az.deploymentType
+              : undefined,
           instanceUrl: typeof az.instanceUrl === "string" ? az.instanceUrl : "",
         }),
         instanceUrl: typeof az.instanceUrl === "string" ? az.instanceUrl : "",
@@ -220,7 +231,8 @@ export async function getTenantConnectorStatusMap(
     };
   }
 
-  const az = (tenant?.azureSettings ?? {}) as Record<string, unknown>;
+  const rawAzureSettings: unknown = tenant?.azureSettings;
+  const az = isRecord(rawAzureSettings) ? rawAzureSettings : {};
   const azureConfigured = Boolean(
     az.instanceUrl &&
     az.instanceUrl !== "https://example.com" &&
@@ -239,41 +251,381 @@ export async function getTenantConnectorStatusMap(
   return map;
 }
 
-const AiProfileInputSchema = z.object({
-  id: z.string().min(1).max(64),
-  name: z.string().min(1).max(120),
-  provider: z.enum(["ollama", "openai-compatible"]),
-  purpose: z.enum(["all", "sast", "insights", "central"]),
-  baseUrl: z.string().url().max(500),
-  model: z.string().min(1).max(150),
-  availableModels: z.array(z.string().min(1).max(150)).max(50).optional(),
-  apiKey: z.string().max(1000).optional(),
-  isDefault: z.boolean().optional(),
-  enabled: z.boolean().optional(),
-});
+function isValidUrl(v: string): boolean {
+  try {
+    new URL(v);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
-const AzureSettingsInputSchema = z.object({
-  deploymentType: z.enum(["cloud", "server"]).optional(),
-  instanceUrl: z.string().url().max(500),
-  azureCollection: z.string().min(1).max(120),
-  pat: z.string().max(1000).optional(),
-  username: z.string().max(120).optional(),
-  defaultProject: z.string().max(120).optional(),
-  defaultRepository: z.string().max(120).optional(),
-  reportTitle: z.string().max(200).optional(),
-  ignoreTlsErrors: z.boolean().optional(),
-});
+export interface AiProfileInput {
+  id: string;
+  name: string;
+  provider: "ollama" | "openai-compatible";
+  purpose: "all" | "sast" | "insights" | "central";
+  baseUrl: string;
+  model: string;
+  availableModels?: string[];
+  apiKey?: string;
+  isDefault?: boolean;
+  enabled?: boolean;
+}
 
-export const ConnectorUpdateSchema = z.object({
-  enabled: z.boolean().optional(),
-  baseUrl: z.string().max(500).optional(),
-  apiKey: z.string().max(1000).optional(),
-  ignoreTlsErrors: z.boolean().optional(),
-  timeoutMs: z.number().int().min(1000).max(600000).optional(),
-  notes: z.string().max(1000).optional(),
-  aiProfiles: z.array(AiProfileInputSchema).min(1).max(15).optional(),
-  azureSettings: AzureSettingsInputSchema.optional(),
-});
+export interface AzureSettingsInput {
+  deploymentType?: "cloud" | "server";
+  instanceUrl: string;
+  azureCollection: string;
+  pat?: string;
+  username?: string;
+  defaultProject?: string;
+  defaultRepository?: string;
+  reportTitle?: string;
+  ignoreTlsErrors?: boolean;
+}
+
+export interface ConnectorUpdate {
+  enabled?: boolean;
+  baseUrl?: string;
+  apiKey?: string;
+  ignoreTlsErrors?: boolean;
+  timeoutMs?: number;
+  notes?: string;
+  aiProfiles?: AiProfileInput[];
+  azureSettings?: AzureSettingsInput;
+}
+
+function validateAiProfileInput(
+  raw: unknown,
+  idx: number,
+  issues: Issue[],
+): AiProfileInput | null {
+  if (!isRecord(raw)) {
+    issues.push({
+      path: ["aiProfiles", String(idx)],
+      message: "perfil inválido",
+    });
+    return null;
+  }
+  const o = raw;
+  const startCount = issues.length;
+
+  if (typeof o.id !== "string" || o.id.length < 1 || o.id.length > 64) {
+    issues.push({
+      path: ["aiProfiles", String(idx), "id"],
+      message: "id inválido (1..64)",
+    });
+  }
+  if (typeof o.name !== "string" || o.name.length < 1 || o.name.length > 120) {
+    issues.push({
+      path: ["aiProfiles", String(idx), "name"],
+      message: "name inválido (1..120)",
+    });
+  }
+  if (o.provider !== "ollama" && o.provider !== "openai-compatible") {
+    issues.push({
+      path: ["aiProfiles", String(idx), "provider"],
+      message: "provider inválido",
+    });
+  }
+  if (
+    o.purpose !== "all" &&
+    o.purpose !== "sast" &&
+    o.purpose !== "insights" &&
+    o.purpose !== "central"
+  ) {
+    issues.push({
+      path: ["aiProfiles", String(idx), "purpose"],
+      message: "purpose inválido",
+    });
+  }
+  const id = typeof o.id === "string" ? o.id : "";
+  const name = typeof o.name === "string" ? o.name : "";
+  const provider: AiProfileInput["provider"] =
+    o.provider === "openai-compatible" ? o.provider : "ollama";
+  const purpose: AiProfileInput["purpose"] =
+    o.purpose === "sast" ||
+    o.purpose === "insights" ||
+    o.purpose === "central"
+      ? o.purpose
+      : "all";
+  const baseUrl = typeof o.baseUrl === "string" ? o.baseUrl : "";
+  const model = typeof o.model === "string" ? o.model : "";
+  if (
+    typeof o.baseUrl !== "string" ||
+    o.baseUrl.length > 500 ||
+    !isValidUrl(o.baseUrl)
+  ) {
+    issues.push({
+      path: ["aiProfiles", String(idx), "baseUrl"],
+      message: "baseUrl inválida",
+    });
+  }
+  if (
+    typeof o.model !== "string" ||
+    o.model.length < 1 ||
+    o.model.length > 150
+  ) {
+    issues.push({
+      path: ["aiProfiles", String(idx), "model"],
+      message: "model inválido",
+    });
+  }
+
+  let availableModels: string[] | undefined;
+  if (o.availableModels !== undefined) {
+    if (
+      !Array.isArray(o.availableModels) ||
+      o.availableModels.length > 50 ||
+      !o.availableModels.every(
+        (m) => typeof m === "string" && m.length >= 1 && m.length <= 150,
+      )
+    ) {
+      issues.push({
+        path: ["aiProfiles", String(idx), "availableModels"],
+        message: "availableModels inválido",
+      });
+    } else {
+      availableModels = o.availableModels.filter(
+        (model): model is string => typeof model === "string",
+      );
+    }
+  }
+
+  let apiKey: string | undefined;
+  if (o.apiKey !== undefined) {
+    if (typeof o.apiKey === "string" && o.apiKey.length <= 1000) {
+      apiKey = o.apiKey;
+    } else {
+      issues.push({
+        path: ["aiProfiles", String(idx), "apiKey"],
+        message: "apiKey inválida",
+      });
+    }
+  }
+
+  let isDefault: boolean | undefined;
+  if (o.isDefault !== undefined) {
+    if (typeof o.isDefault === "boolean") isDefault = o.isDefault;
+    else
+      issues.push({
+        path: ["aiProfiles", String(idx), "isDefault"],
+        message: "isDefault deve ser booleano",
+      });
+  }
+
+  let enabled: boolean | undefined;
+  if (o.enabled !== undefined) {
+    if (typeof o.enabled === "boolean") enabled = o.enabled;
+    else
+      issues.push({
+        path: ["aiProfiles", String(idx), "enabled"],
+        message: "enabled deve ser booleano",
+      });
+  }
+
+  if (issues.length > startCount) return null;
+
+  const result: AiProfileInput = {
+    id,
+    name,
+    provider,
+    purpose,
+    baseUrl,
+    model,
+  };
+  if (availableModels) result.availableModels = availableModels;
+  if (apiKey !== undefined) result.apiKey = apiKey;
+  if (isDefault !== undefined) result.isDefault = isDefault;
+  if (enabled !== undefined) result.enabled = enabled;
+  return result;
+}
+
+function validateAzureSettingsInput(
+  raw: unknown,
+  issues: Issue[],
+): AzureSettingsInput | undefined {
+  if (raw === undefined) return undefined;
+  if (!isRecord(raw)) {
+    issues.push({ path: ["azureSettings"], message: "azureSettings inválido" });
+    return undefined;
+  }
+  const o = raw;
+  const startCount = issues.length;
+
+  let deploymentType: "cloud" | "server" | undefined;
+  if (o.deploymentType !== undefined) {
+    if (o.deploymentType === "cloud" || o.deploymentType === "server") {
+      deploymentType = o.deploymentType;
+    } else {
+      issues.push({
+        path: ["azureSettings", "deploymentType"],
+        message: "deploymentType inválido",
+      });
+    }
+  }
+
+  if (
+    typeof o.instanceUrl !== "string" ||
+    o.instanceUrl.length > 500 ||
+    !isValidUrl(o.instanceUrl)
+  ) {
+    issues.push({
+      path: ["azureSettings", "instanceUrl"],
+      message: "instanceUrl inválida",
+    });
+  }
+  const instanceUrl =
+    typeof o.instanceUrl === "string" ? o.instanceUrl : "";
+  const azureCollection =
+    typeof o.azureCollection === "string" ? o.azureCollection : "";
+  if (
+    typeof o.azureCollection !== "string" ||
+    o.azureCollection.length < 1 ||
+    o.azureCollection.length > 120
+  ) {
+    issues.push({
+      path: ["azureSettings", "azureCollection"],
+      message: "azureCollection inválida (1..120)",
+    });
+  }
+
+  let pat: string | undefined;
+  if (o.pat !== undefined) {
+    if (typeof o.pat === "string" && o.pat.length <= 1000) pat = o.pat;
+    else
+      issues.push({
+        path: ["azureSettings", "pat"],
+        message: "pat inválido",
+      });
+  }
+
+  const strField = (
+    key: "username" | "defaultProject" | "defaultRepository" | "reportTitle",
+    max: number,
+  ): string | undefined => {
+    const v = o[key];
+    if (v === undefined) return undefined;
+    if (typeof v === "string" && v.length <= max) return v;
+    issues.push({ path: ["azureSettings", key], message: `${key} inválido` });
+    return undefined;
+  };
+
+  const username = strField("username", 120);
+  const defaultProject = strField("defaultProject", 120);
+  const defaultRepository = strField("defaultRepository", 120);
+  const reportTitle = strField("reportTitle", 200);
+
+  let ignoreTlsErrors: boolean | undefined;
+  if (o.ignoreTlsErrors !== undefined) {
+    if (typeof o.ignoreTlsErrors === "boolean")
+      ignoreTlsErrors = o.ignoreTlsErrors;
+    else
+      issues.push({
+        path: ["azureSettings", "ignoreTlsErrors"],
+        message: "ignoreTlsErrors deve ser booleano",
+      });
+  }
+
+  if (issues.length > startCount) return undefined;
+
+  const result: AzureSettingsInput = {
+    instanceUrl,
+    azureCollection,
+  };
+  if (deploymentType) result.deploymentType = deploymentType;
+  if (pat !== undefined) result.pat = pat;
+  if (username !== undefined) result.username = username;
+  if (defaultProject !== undefined) result.defaultProject = defaultProject;
+  if (defaultRepository !== undefined)
+    result.defaultRepository = defaultRepository;
+  if (reportTitle !== undefined) result.reportTitle = reportTitle;
+  if (ignoreTlsErrors !== undefined) result.ignoreTlsErrors = ignoreTlsErrors;
+  return result;
+}
+
+function validateConnectorUpdate(
+  input: unknown,
+): ValidationResult<ConnectorUpdate> {
+  if (!isRecord(input)) {
+    return fail([{ path: [], message: "Payload inválido" }]);
+  }
+  const o = input;
+  const issues: Issue[] = [];
+  const data: ConnectorUpdate = {};
+
+  if (o.enabled !== undefined) {
+    if (typeof o.enabled === "boolean") data.enabled = o.enabled;
+    else
+      issues.push({ path: ["enabled"], message: "enabled deve ser booleano" });
+  }
+  if (o.baseUrl !== undefined) {
+    if (typeof o.baseUrl === "string" && o.baseUrl.length <= 500)
+      data.baseUrl = o.baseUrl;
+    else issues.push({ path: ["baseUrl"], message: "baseUrl inválida" });
+  }
+  if (o.apiKey !== undefined) {
+    if (typeof o.apiKey === "string" && o.apiKey.length <= 1000)
+      data.apiKey = o.apiKey;
+    else issues.push({ path: ["apiKey"], message: "apiKey inválida" });
+  }
+  if (o.ignoreTlsErrors !== undefined) {
+    if (typeof o.ignoreTlsErrors === "boolean")
+      data.ignoreTlsErrors = o.ignoreTlsErrors;
+    else
+      issues.push({
+        path: ["ignoreTlsErrors"],
+        message: "ignoreTlsErrors deve ser booleano",
+      });
+  }
+  if (o.timeoutMs !== undefined) {
+    if (
+      typeof o.timeoutMs === "number" &&
+      Number.isInteger(o.timeoutMs) &&
+      o.timeoutMs >= 1000 &&
+      o.timeoutMs <= 600000
+    ) {
+      data.timeoutMs = o.timeoutMs;
+    } else {
+      issues.push({
+        path: ["timeoutMs"],
+        message: "timeoutMs deve ser inteiro (1000..600000)",
+      });
+    }
+  }
+  if (o.notes !== undefined) {
+    if (typeof o.notes === "string" && o.notes.length <= 1000)
+      data.notes = o.notes;
+    else issues.push({ path: ["notes"], message: "notes inválido" });
+  }
+  if (o.aiProfiles !== undefined) {
+    if (
+      !Array.isArray(o.aiProfiles) ||
+      o.aiProfiles.length < 1 ||
+      o.aiProfiles.length > 15
+    ) {
+      issues.push({
+        path: ["aiProfiles"],
+        message: "aiProfiles deve ser array (1..15)",
+      });
+    } else {
+      const profiles: AiProfileInput[] = [];
+      o.aiProfiles.forEach((p, i) => {
+        const v = validateAiProfileInput(p, i, issues);
+        if (v) profiles.push(v);
+      });
+      data.aiProfiles = profiles;
+    }
+  }
+  const azureSettings = validateAzureSettingsInput(o.azureSettings, issues);
+  if (azureSettings) data.azureSettings = azureSettings;
+
+  if (issues.length > 0) return fail(issues);
+  return { success: true, data };
+}
+
+export const ConnectorUpdateSchema = createValidationSchema(validateConnectorUpdate);
 
 export async function saveTenantConnectorConfig(
   tenantId: mongoose.Types.ObjectId,
@@ -281,14 +633,17 @@ export async function saveTenantConnectorConfig(
   rawPayload: unknown,
   updatedBy?: string,
 ): Promise<SanitizedConnectorConfig> {
-  const parsed = ConnectorUpdateSchema.safeParse(rawPayload);
-  if (!parsed.success) {
+  const parsed = validateConnectorUpdate(rawPayload);
+
+  // Type guard explícito — não depende de narrowing automático
+  if (isFail(parsed)) {
     throw new Error(
       parsed.error.issues
         .map((i) => `${i.path.join(".")}: ${i.message}`)
         .join("; "),
     );
   }
+
   const input = parsed.data;
   await connectToDatabase();
 
@@ -301,7 +656,10 @@ export async function saveTenantConnectorConfig(
     const tenant = await Tenant.findById(tenantId)
       .select("azureSettings")
       .lean();
-    const prevAz = (tenant?.azureSettings ?? {}) as Record<string, unknown>;
+    const rawPreviousAzureSettings: unknown = tenant?.azureSettings;
+    const prevAz = isRecord(rawPreviousAzureSettings)
+      ? rawPreviousAzureSettings
+      : {};
     const nextPat =
       input.azureSettings.pat && input.azureSettings.pat.trim().length > 0
         ? input.azureSettings.pat.trim()
@@ -397,6 +755,29 @@ export interface ResolvedAiProfile {
   apiKey: string;
 }
 
+/**
+ * Fallback universal para IA local (container 6 GB RAM).
+ * Usado quando o tenant não tem perfil configurado OU quando o
+ * Mongo/ConnectorConfig falha (DB fora, tenant recém-criado, etc.).
+ */
+function buildLocalFallbackProfile(reason?: string): ResolvedAiProfile {
+  if (reason) {
+    // warn (não error): é um fallback esperado, não uma falha fatal
+    Sentry.captureException(
+      `[resolveAiProfileForTenant] ${reason} — usando Ollama local (6 GB RAM)`,
+      { level: "warning" },
+    );
+  }
+  return {
+    id: "local-6gb",
+    name: "Ollama Local (fallback)",
+    provider: "ollama",
+    baseUrl: DEFAULT_OLLAMA_BASE.replace(/\/+$/, ""),
+    model: DEFAULT_OLLAMA_MODEL,
+    apiKey: "",
+  };
+}
+
 export async function resolveAiProfileForTenant(
   tenantId: mongoose.Types.ObjectId | null,
   purpose: "sast" | "insights" | "central",
@@ -429,17 +810,17 @@ export async function resolveAiProfileForTenant(
           apiKey: decryptSecret(chosen.apiKeyEncrypted),
         };
       }
-    } catch {
-      // Fallback para Ollama local de 6 GB RAM
+    } catch (err) {
+      // Fallback para Ollama local de 6 GB RAM.
+      // Motivos comuns: DB indisponível, coleção ausente, tenant recém-criado,
+      // timeout de conexão, decriptação de apiKey corrompida.
+      const msg = err instanceof Error ? err.message : String(err);
+      return buildLocalFallbackProfile(
+        `falha ao carregar perfil de IA (${msg})`,
+      );
     }
   }
 
-  return {
-    id: "local-6gb",
-    name: "Ollama Local",
-    provider: "ollama",
-    baseUrl: DEFAULT_OLLAMA_BASE.replace(/\/+$/, ""),
-    model: DEFAULT_OLLAMA_MODEL,
-    apiKey: "",
-  };
+  // Sem tenantId (ex.: contexto global/bootstrap) — usa Ollama local
+  return buildLocalFallbackProfile();
 }
