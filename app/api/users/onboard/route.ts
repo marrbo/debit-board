@@ -30,7 +30,7 @@ export async function POST(req: NextRequest) {
   let tenantUuid: string;
 
   // 1. Busca no banco se já existe um Tenant com esse nome
-  const existingTenant = await Tenant.findOne({ name: companyName });
+  const existingTenant = await Tenant.findOne({ name: { $eq: companyName } });
 
   if (existingTenant) {
     // Se já existe, reutiliza o UUID existente!
