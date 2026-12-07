@@ -58,12 +58,12 @@
     "react-to-print": "^3.3.0",
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
-    "uuid": "^14.0.2",
-    "zod": "4.6.7"
+    "uuid": "^14.0.2"
   },
   "devDependencies": {
     "@codecov/webpack-plugin": "^2.0.1",
     "@mui/material-nextjs": "^9.4.0",
+    "@scalar/api-reference": "^1.87.0",
     "@tailwindcss/typography": "^0.5.4",
     "@testing-library/dom": "^10.4.1",
     "@testing-library/jest-dom": "^7.0.1",
@@ -112,6 +112,7 @@
     "@ai-sdk/gateway": "3.0.200",
     "@ai-sdk/vue": "3.0.290",
     "ai": "6.0.290",
+    "@scalar/api-reference": "^1.87.0",
     "ts-deepmerge": "8.0.0",
     "@scalar/json-magic": {
       "undici": "7.29.1"
