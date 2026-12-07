@@ -11,7 +11,7 @@ export default defineConfig({
     include: ['**/*.{test,spec}.{ts,tsx}'],
     exclude: ['node_modules', 'dist', '.next'],
     coverage: {
-      reporter: ['html', 'text-summary'],
+      reporter: ['html', 'text-summary', 'lcov'],
     },
   },
   resolve: {
