@@ -45,7 +45,7 @@
     "jspdf-autotable": "^5.0.8",
     "lucide-react": "^1.47.0",
     "mongodb": "^7.5.0",
-    "mongoose": "^9.9.2",
+    "mongoose": "^9.13.5",
     "next": "^16.4.6",
     "next-auth": "^4.24.15",
     "rasterizehtml": "^1.4.1",
